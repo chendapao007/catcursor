@@ -86,47 +86,26 @@
     ctx.fill();
   }
 
-  // 「拔河猫」绘制（8 方向）：
-  //   局部坐标系：原点 = 指针，+x 轴指向「猫 → 指针」。
-  //   猫整体站在拖动方向那一侧（向左拖 → 猫在指针左边，向右拖 → 右边，以此类推），
-  //   面朝指针/边框、嘴咬住指针位置使劲，身体朝拖动方向拉长。
-  //   拖动方向角 st.ang（屏幕坐标，0=→，顺时针每 45° 一档）只决定局部坐标系怎么转：
-  //   rot = wrap(ang + π)，因为局部 +x 与拖动方向相反。
-  //   过渡：fade 0→1 时旋转角 rot*fade 慢慢拧到位，姿态 CatPose.lerp(controller, 拔河, fade)，
-  //   位置从 controller 当前位置线性过渡到局部锚点，到位后完全按拔河姿态画。
+  // 「拔河猫」绘制（8 方向 · 专属姿态版）：
+  //   不再旋转画布 —— 每个方向由 CatTug.update 给出专属姿态 pose 和锚点偏移 (ax, ay)（单位为姿态单位，×scale 后
+  //   就是相对指针的屏幕偏移），猫永远正着画，影子/汗滴/重力方向和屏幕一致。
+  //   猫站在拖动方向那一侧（← 猫在左、→ 猫在右、↑ 在指针上方撑起、↓ 在指针下方吊着，斜向按对角线倾身）。
+  //   过渡：fade 0→1 时位置从 controller 当前位置（相对指针 wx,wy）线性过渡到锚点 (ax,ay)，
+  //   姿态 CatPose.lerp(controller, 拔河, fade)；方向中途切换的姿态交叉在 CatTug 内部完成。
   function drawTug(view, tugInfo) {
     const tug = window.CatTug;
-    const st = tug.state;
     const fade = tugInfo.fade;
     const sc = view.scale || curScale;
-    // 地面投影：水平拖动（ang 0/π）最完整，垂直方向随 |cos| 减弱
-    const shadowK = Math.abs(Math.cos(st.ang));
-    const pullPose = tug.buildPose(st.k, st.t, st.impact, shadowK);
-
-    const rot = window.CatPose.wrap(st.ang + Math.PI);
-    const rotFade = rot * fade;
-    const c = Math.cos(rotFade), s = Math.sin(rotFade);
-
-    // 拔河锚点（最终局部坐标）：猫身在 -x 侧，嘴/鼻尖贴指针
-    const ax = -(50 + 21 * st.k) * sc;
-    const ay = 19 * sc;
-    // 目标锚点的世界向量（相对指针），乘以最终旋转
-    const cr = Math.cos(rot), sr = Math.sin(rot);
-    const tx = ax * cr - ay * sr;
-    const ty = ax * sr + ay * cr;
-    // controller 当前锚点的世界向量
+    // 目标锚点、controller 当前位置，都换算成「相对指针」的屏幕偏移
+    const tx = tugInfo.ax * sc, ty = tugInfo.ay * sc;
     const wx = view.x - px, wy = view.y - py;
-    // 按 fade 混合，再转回「当前旋转帧」的局部坐标
     const bx = wx + (tx - wx) * fade;
     const by = wy + (ty - wy) * fade;
-    const lx = bx * c + by * s;
-    const ly = -bx * s + by * c;
 
     ctx.save();
     ctx.translate(px, py);
-    ctx.rotate(rotFade);
-    const pose = fade >= 0.999 ? pullPose : window.CatPose.lerp(view.pose, pullPose, fade);
-    window.CatRig.draw(ctx, pose, { x: lx, y: ly, scale: sc });
+    const pose = fade >= 0.999 ? tugInfo.pose : window.CatPose.lerp(view.pose, tugInfo.pose, fade);
+    window.CatRig.draw(ctx, pose, { x: bx, y: by, scale: sc });
     if (tugInfo.sweat > 0) tug.drawSweat(ctx, sc, tugInfo.sweat);
     ctx.restore();
   }
