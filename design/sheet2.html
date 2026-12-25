@@ -1,0 +1,117 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>html,body{margin:0;background:#151d28}canvas{display:block}#err{position:fixed;left:10px;bottom:10px;color:#ffd84d;font:13px/1.35 Consolas,monospace;white-space:pre-wrap;max-width:1560px}</style></head>
+<body><canvas id="c" width="1600" height="1180"></canvas><div id="err"></div>
+<script>
+window.__errs = [];
+window.onerror = function (m, s, l, col) { window.__errs.push(m + ' @' + l + ':' + col); document.getElementById('err').textContent = window.__errs.join('\n'); };
+</script>
+<script src="../web/cat_lib.js"></script>
+<script src="tug-pose.js"></script>
+<script>
+try {
+const c = document.getElementById('c');
+const g = c.getContext('2d');
+const W = 1600, H = 1180;
+const FONT = '"Microsoft YaHei","Segoe UI",sans-serif';
+const bg = g.createLinearGradient(0, 0, W, H);
+bg.addColorStop(0, '#17212e'); bg.addColorStop(0.55, '#243449'); bg.addColorStop(1, '#31485e');
+g.fillStyle = bg; g.fillRect(0, 0, W, H);
+function txt(s, x, y, size, color, weight, align) {
+  g.fillStyle = color || 'rgba(255,255,255,.95)';
+  g.font = (weight || 'bold') + ' ' + (size || 16) + 'px ' + FONT;
+  g.textAlign = align || 'left'; g.textBaseline = 'alphabetic'; g.fillText(s, x, y); g.textAlign = 'left';
+}
+function rrect(x, y, w, h, r) { g.beginPath(); g.moveTo(x+r,y); g.lineTo(x+w-r,y); g.quadraticCurveTo(x+w,y,x+w,y+r); g.lineTo(x+w,y+h-r); g.quadraticCurveTo(x+w,y+h,x+w-r,y+h); g.lineTo(x+r,y+h); g.quadraticCurveTo(x,y+h,x,y+h-r); g.lineTo(x,y+r); g.quadraticCurveTo(x,y,x+r,y); g.closePath(); }
+function card(x, y, w, h, fill, stroke) { rrect(x, y, w, h, 16); g.fillStyle = fill || 'rgba(255,255,255,.055)'; g.fill(); g.strokeStyle = stroke || 'rgba(255,255,255,.14)'; g.lineWidth = 1.4; g.stroke(); }
+
+const CP = window.CatPose;
+// b: 0..1 拍内用力系数 ; e: 0..1 拖动距离系数
+function kOf(e, b) { return (0.25 + 0.75 * e) * (0.55 + 0.45 * b); }
+
+// ---------------- Header ----------------
+txt('「拔河猫」动作设计稿 ② 关键帧、节拍与参数', 36, 46, 30, '#ffffff', 'bold');
+txt('所有猫姿态均由 cat_lib.js 的真实模型 + CatRig.draw 渲染（tug-pose.js 为同一份姿态公式的原型）', 36, 76, 15.5, 'rgba(210,228,244,.78)', '500');
+
+// ---------------- Section A: loop frames ----------------
+card(30, 100, 1540, 376);
+txt('A · 用力循环（拖满 e=1.0，0.62 秒 / 拍，循环）', 54, 136, 20, '#ffffff', 'bold');
+txt('“蓄力（身体微收）→ 猛拉（拉满 + 用力线）→ 回身”——与拖动节奏无关的固定小节拍；拖动速度只改拍长和抖动', 54, 160, 14, 'rgba(210,228,244,.72)', '500');
+const phases = [0, 1/6, 2/6, 3/6, 4/6, 5/6];
+phases.forEach((ph, i) => {
+  const b = 0.5 - 0.5 * Math.cos(ph * Math.PI * 2);
+  const k = kOf(1, b);
+  const cx = 52 + i * 252 + 126, cy = 392;
+  try {
+    window.CatRig.coat = 'black';
+    window.CatRig.draw(g, window.CatTugPose.pose(k, 1, ph * 0.62, { impact: (ph === 0.5 ? 1 : 0), tremor: false }), { x: cx + 16, y: cy, scale: 1.22 });
+  } catch (e) { window.__errs.push('loop: ' + e.message); }
+  txt('t=' + (ph).toFixed(2) + '  k=' + k.toFixed(2), cx - 104, 438, 13.5, 'rgba(255,255,255,.9)', 'bold');
+  txt(ph === 0 ? '蓄力' : (ph === 0.5 ? '猛拉（出汗 + 用力线）' : (ph < 0.5 ? '拉…' : '回身')), cx - 104, 458, 12.5, 'rgba(210,228,244,.62)', '500');
+  if (i < 5) { g.strokeStyle = 'rgba(255,255,255,.22)'; g.lineWidth = 1.2; g.beginPath(); g.moveTo(cx + 120, 180); g.lineTo(cx + 120, 450); g.stroke(); }
+});
+// timeline bar
+const tx0 = 64, tx1 = 1524, ty = 246;
+g.strokeStyle = 'rgba(255,255,255,.18)'; g.lineWidth = 2;
+g.beginPath(); g.moveTo(tx0, ty); g.lineTo(tx1, ty); g.stroke();
+
+// ---------------- Section B: stretch by distance ----------------
+card(30, 494, 1540, 320);
+txt('B · 拖得越远 → 拉得越长；方向与毛色自动适配', 54, 530, 20, '#ffffff', 'bold');
+txt('拖动距离 d（相对按下点）→ e = clamp(d / 190px, 0, 1)；k 峰值 = 0.25 + 0.75·e（k 决定上面的拉长姿态强度）', 54, 554, 14, 'rgba(210,228,244,.72)', '500');
+const samples = [
+  ['e=0.16  (+30px)', 0.16, 1, 'black'],
+  ['e=0.53  (+100px)', 0.53, 1, 'black'],
+  ['e=0.84  (+160px)', 0.84, 1, 'black'],
+  ['e=1.00  (+190px 起封顶)', 1.0, 1, 'black'],
+  ['左拖 dir=-1  (yaw 镜像)', 0.84, -1, 'black'],
+  ['橘猫 coat=orange', 0.84, 1, 'orange'],
+];
+samples.forEach((s, i) => {
+  const cx = 52 + i * 252 + 126, cy = 720;
+  window.CatRig.coat = s[3];
+  try { window.CatRig.draw(g, window.CatTugPose.pose(kOf(s[1], 1), s[2], 0.3, { tremor: false }), { x: cx + 16, y: cy, scale: 1.12 }); }
+  catch (e) { window.__errs.push('B: ' + e.message); }
+  txt(s[0], cx - 110, 764, 13.5, 'rgba(255,255,255,.9)', 'bold');
+});
+window.CatRig.coat = 'black';
+
+// ---------------- Section C: spec cards ----------------
+const y0 = 834, ch = 300, cw1 = 500, cw2 = 500, cw3 = 500;
+function spec(x, title, lines) {
+  card(x, y0, cw1, ch);
+  txt(title, x + 24, y0 + 36, 18.5, '#9fd2ff', 'bold');
+  lines.forEach((l, i) => txt(l, x + 24, y0 + 68 + i * 26, 13.8, 'rgba(232,242,252,.9)', '500'));
+}
+spec(30, 'C1 · 触发与结束（全局）', [
+  '开始：左键按下时，指针落在可缩放窗口（WS_THICKFRAME）',
+  '      的 8px 边/12px 角热区内（WM_NCHITTEST 或 rect 判定），',
+  '      且拖出 >8px → 进入；',
+  '      （仅单击/拖动文件/文本/HTCAPTION 移动窗口 → 不触发）',
+  '结束：松开左键、或目标窗口消失/最小化 → 0.18s 弹回',
+  '退出：进入任何其他状态前先结束；双屏/DPI 用物理像素',
+  '优先级：拖动期间屏蔽拍打/喵叫/打滚，松手不触发 swat',
+]);
+spec(550, 'C2 · 节拍、幅度与形变', [
+  '拍长：0.62s（慢拖）→ 0.44s（快拖）；抖动 7Hz 随速度',
+  '拉伸：e = clamp(拖动距离 / 190px, 0, 1)',
+  '      k = (0.25 + 0.75·e) × (0.55 + 0.45·b)，b 为拍内曲线',
+  '朝向：dir = 拖动方向（左拖 yaw=-1.57，右拖 +1.57）',
+  '表情：眯眼 happy→0.95、张嘴 0.2→0.52、耳朵后压',
+  '特效：猛拉拍 fx.impactR=1 + 两颗汗滴；尾巴绷直',
+  '毛色：黑猫 / 橘猫共用同一姿态；scale 随现有大小设置',
+]);
+spec(1070, 'C3 · 实现落点（不动 cat_lib.js）', [
+  '新增 web/tug.js：CatTug 状态机 + 上面的姿态公式',
+  'overlay.js：ctrl.update() 后若 tug 激活 → 覆写 view.pose，',
+  '      并做 0.15s 入 / 0.18s 出的 pose 过渡',
+  'shim.js + OverlayForm.cs：新消息通道 cc:tug',
+  '      {phase, dir, e, speed}，沿用现有 PostWebMessageAsJson',
+  'TrayContext.cs：鼠标钩子判定缩放热区 + 拖动状态机，',
+  '      托盘新增开关「拖动窗口时使劲」（默认开）',
+  '音效（跟“音效”开关）：开始「嗯—」/ 松手「嘣」（可选）',
+].map((s,i)=>s));
+
+txt('改动预估：TrayContext ≈ 90 行 / OverlayForm+shim ≈ 30 行 / overlay.js ≈ 30 行 / 新增 web/tug.js ≈ 120 行；测试用 CC_TEST_TUG 钩子合成触发并截图验证', 36, 1164, 13.5, 'rgba(190,214,236,.75)', '500');
+document.getElementById('err').textContent = window.__errs.join('\n');
+} catch (e) { document.getElementById('err').textContent = 'FATAL ' + (e.stack || e.message); }
+</script></body></html>

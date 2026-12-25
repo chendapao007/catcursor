@@ -1,0 +1,183 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>html,body{margin:0;background:#151d28}canvas{display:block}#err{position:fixed;left:10px;bottom:10px;color:#ffd84d;font:13px/1.35 Consolas,monospace;white-space:pre-wrap;max-width:1560px}</style></head>
+<body><canvas id="c" width="1600" height="1120"></canvas><div id="err"></div>
+<script>
+window.__errs = [];
+window.onerror = function (m, s, l, col) { window.__errs.push(m + ' @' + l + ':' + col); document.getElementById('err').textContent = window.__errs.join('\n'); };
+</script>
+<script src="../web/cat_lib.js"></script>
+<script src="tug-pose.js"></script>
+<script>
+try {
+const c = document.getElementById('c');
+const g = c.getContext('2d');
+const W = 1600, H = 1120;
+const FONT = '"Microsoft YaHei","Segoe UI",sans-serif';
+const bg = g.createLinearGradient(0, 0, W, H);
+bg.addColorStop(0, '#17212e'); bg.addColorStop(0.55, '#243449'); bg.addColorStop(1, '#31485e');
+g.fillStyle = bg; g.fillRect(0, 0, W, H);
+function txt(s, x, y, size, color, weight, align) {
+  g.fillStyle = color || 'rgba(255,255,255,.95)';
+  g.font = (weight || 'bold') + ' ' + (size || 16) + 'px ' + FONT;
+  g.textAlign = align || 'left'; g.textBaseline = 'alphabetic';
+  g.fillText(s, x, y); g.textAlign = 'left';
+}
+function rr(x, y, w, h, r) { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); }
+function rrect(x, y, w, h, r) { g.beginPath(); g.moveTo(x+r,y); g.lineTo(x+w-r,y); g.quadraticCurveTo(x+w,y,x+w,y+r); g.lineTo(x+w,y+h-r); g.quadraticCurveTo(x+w,y+h,x+w-r,y+h); g.lineTo(x+r,y+h); g.quadraticCurveTo(x,y+h,x,y+h-r); g.lineTo(x,y+r); g.quadraticCurveTo(x,y,x+r,y); g.closePath(); }
+// rounded only on right side (window clipped at panel left)
+function rrectRight(x, y, w, h, r) { g.beginPath(); g.moveTo(x, y); g.lineTo(x + w - r, y); g.quadraticCurveTo(x + w, y, x + w, y + r); g.lineTo(x + w, y + h - r); g.quadraticCurveTo(x + w, y + h, x + w - r, y + h); g.lineTo(x, y + h); g.closePath(); }
+
+function drawDot(x, y, s) {
+  s = s || 1;
+  g.beginPath(); g.arc(x, y, 8 * s, 0, Math.PI * 2); g.fillStyle = '#ffffff'; g.fill();
+  g.beginPath(); g.arc(x, y, 5 * s, 0, Math.PI * 2); g.fillStyle = '#050505'; g.fill();
+}
+function bubble(x, y, text, tailDir) {
+  g.font = 'bold 21px ' + FONT;
+  const tw = g.measureText(text).width + 30, th = 40;
+  g.save();
+  g.shadowColor = 'rgba(0,0,0,.28)'; g.shadowBlur = 10; g.shadowOffsetY = 3;
+  rrect(x - tw / 2, y - th, tw, th, 14); g.fillStyle = '#ffffff'; g.fill();
+  g.restore();
+  g.beginPath();
+  if (tailDir === 'left') { g.moveTo(x - tw/2 + 14, y - 6); g.lineTo(x - tw/2 - 6, y + 8); g.lineTo(x - tw/2 + 30, y - 3); }
+  else { g.moveTo(x + tw/2 - 14, y - 6); g.lineTo(x + tw/2 + 6, y + 8); g.lineTo(x + tw/2 - 30, y - 3); }
+  g.closePath(); g.fillStyle = '#fff'; g.fill();
+  g.fillStyle = '#1c2836'; g.font = 'bold 21px ' + FONT; g.textAlign = 'center'; g.fillText(text, x, y - 12); g.textAlign = 'left';
+}
+function sweat(x, y, a, len) {
+  g.save(); g.strokeStyle = 'rgba(190,235,255,' + a + ')'; g.lineWidth = 4; g.lineCap = 'round';
+  g.beginPath(); g.moveTo(x, y); g.lineTo(x - len * 0.45, y - len); g.stroke();
+  g.beginPath(); g.moveTo(x + 13, y + 2); g.lineTo(x + 13 - len * 0.5, y - len * 0.8); g.stroke();
+  g.restore();
+}
+
+function panel(px, py, pw, ph, opt) {
+  const pad = 0;
+  g.save();
+  rrect(px, py, pw, ph, 18); g.clip();
+  // desktop bg
+  const pg = g.createLinearGradient(px, py, px + pw, py + ph);
+  pg.addColorStop(0, '#33475d'); pg.addColorStop(1, '#5b7f97');
+  g.fillStyle = pg; g.fillRect(px, py, pw, ph);
+
+  const winTop = py + 54, winBottom = py + ph + 24;
+  const bx = px + opt.borderX;          // window right edge
+  const borderCol = opt.dragging ? '#4da3ff' : 'rgba(20,30,45,.55)';
+  // window shadow
+  g.save(); g.shadowColor = 'rgba(0,0,0,.35)'; g.shadowBlur = 26; g.shadowOffsetX = 10; g.shadowOffsetY = 6;
+  rrectRight(px - 20, winTop, (bx - (px - 20)), winBottom - winTop, 14); g.fillStyle = '#f2f4f8'; g.fill(); g.restore();
+
+  // title bar
+  g.save();
+  rrectRight(px - 20, winTop, (bx - (px - 20)), winBottom - winTop, 14); g.clip();
+  const tg = g.createLinearGradient(0, winTop, 0, winTop + 44);
+  tg.addColorStop(0, '#e6ebf1'); tg.addColorStop(1, '#d5dde6');
+  g.fillStyle = tg; g.fillRect(px - 20, winTop, bx - (px - 20), 44);
+  g.fillStyle = 'rgba(0,0,0,.08)'; g.fillRect(px - 20, winTop + 44, bx - (px - 20), 1);
+  // window icon + title
+  g.fillStyle = '#4a90d9'; rrect(px + 24, winTop + 12, 20, 20, 4); g.fill();
+  g.fillStyle = '#fff'; g.fillRect(px + 28, winTop + 19, 12, 2); g.fillRect(px + 28, winTop + 23, 8, 2);
+  txt('会议纪要 - 记事本', px + 54, winTop + 29, 16, '#33465a', '600');
+  // buttons
+  const byc = winTop + 22;
+  g.strokeStyle = '#5a6c7f'; g.lineWidth = 1.6;
+  g.beginPath(); g.moveTo(bx - 128, byc); g.lineTo(bx - 116, byc); g.stroke();
+  g.strokeRect(bx - 92, byc - 5, 11, 10);
+  g.beginPath(); g.moveTo(bx - 50, byc - 5); g.lineTo(bx - 38, byc + 5); g.moveTo(bx - 38, byc - 5); g.lineTo(bx - 50, byc + 5); g.stroke();
+  // client content (document lines)
+  g.fillStyle = 'rgba(120,140,165,.16)';
+  const cx0 = px + 40, cw = Math.min(bx - cx0 - 46, 330);
+  g.fillStyle = 'rgba(90,110,140,.30)'; g.fillRect(cx0, winTop + 78, 150, 12);
+  g.fillStyle = 'rgba(90,110,140,.16)';
+  for (let i = 0; i < 8; i++) g.fillRect(cx0, winTop + 112 + i * 30, cw - (i % 3 === 2 ? 120 : 0), 9);
+  g.restore();
+
+  // border line
+  g.strokeStyle = borderCol; g.lineWidth = opt.dragging ? 3 : 1.5;
+  g.beginPath(); g.moveTo(bx, winTop + 0.5); g.lineTo(bx, winBottom); g.stroke();
+  if (opt.dragging) { g.save(); g.strokeStyle = 'rgba(77,163,255,.35)'; g.lineWidth = 10; g.beginPath(); g.moveTo(bx, winTop + 6); g.lineTo(bx, winBottom); g.stroke(); g.restore(); }
+
+  // drag arrow
+  if (opt.dragPx) {
+    const y0 = py + 26, x0 = px + opt.baseBorderX, x1 = bx;
+    g.strokeStyle = 'rgba(255,255,255,.85)'; g.lineWidth = 2.5;
+    g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y0); g.stroke();
+    g.beginPath(); g.moveTo(x1 - 9, y0 - 6); g.lineTo(x1, y0); g.lineTo(x1 - 9, y0 + 6); g.stroke();
+    g.beginPath(); g.moveTo(x0, y0 - 6); g.lineTo(x0, y0 + 6); g.stroke();
+    const lab = '已拖 +' + opt.dragPx + 'px';
+    g.font = 'bold 15px ' + FONT; const tw = g.measureText(lab).width + 18;
+    rrect((x0 + x1) / 2 - tw / 2, y0 - 33, tw, 24, 12); g.fillStyle = 'rgba(10,20,32,.66)'; g.fill();
+    txt(lab, (x0 + x1) / 2, y0 - 15, 15, '#d7ecff', 'bold', 'center');
+  }
+
+  // cat
+  const dotY = py + opt.dotY;
+  window.CatRig.coat = opt.coat || 'black';
+  const sc = opt.catScale || 1.35;
+  const pos = opt.cat;
+  let pose = pos.pose;
+  if (pos.type === 'tug') {
+    pose = window.CatTugPose.pose(pos.k, pos.dir, 0.21, { impact: pos.impact || 0, tremor: false });
+  } else if (pos.type === 'sit') {
+    pose = window.CatClips.clips.sit.pose(pos.t || 0.35);
+    pose.root = Object.assign({}, pose.root, { yaw: 0 });
+  } else if (pos.type === 'rest') {
+    pose = window.CatPose.make({});
+  }
+  const ax = bx - (pos.offX != null ? pos.offX : (pos.type === 'tug' ? 74 : 72));
+  const ay = dotY + (pos.offY != null ? pos.offY : 26);
+  try { window.CatRig.draw(g, pose, { x: ax, y: ay, scale: sc }); } catch (e) { window.__errs.push('cat: ' + e.message); }
+
+  if (pos.sweat) sweat(bx - 26, dotY + 6, 0.95, 26);
+  if (pos.bubble) bubble(ax - 34, ay - 138, pos.bubble, 'left');
+
+  // pointer dot
+  drawDot(bx, dotY, 1.15);
+
+  // caption band
+  const bh = 74;
+  g.fillStyle = 'rgba(8,15,24,.72)'; g.fillRect(px, py + ph - bh, pw, bh);
+  txt(opt.step, px + 26, py + ph - bh + 30, 21, '#ffffff', 'bold');
+  txt(opt.desc, px + 26, py + ph - bh + 56, 15.5, 'rgba(226,238,250,.88)', '500');
+  g.restore();
+
+  // panel border
+  rrect(px, py, pw, ph, 18); g.strokeStyle = 'rgba(255,255,255,.16)'; g.lineWidth = 1.5; g.stroke();
+}
+
+// ---------- sheet header ----------
+txt('「拔河猫」— 拖动窗口调整大小时的动作设计稿 ① 分镜', 36, 46, 30, '#ffffff', 'bold');
+txt('猫模型：用程序真实的 cat_lib.js（CatRig.draw）原样渲染；窗口/指针为情境示意 mock；黑猫，scale 1.35', 36, 76, 15.5, 'rgba(210,228,244,.78)', '500');
+
+// panels
+const PWID = 758, PHEI = 470;
+panel(30, 100, PWID, PHEI, {
+  borderX: 520, baseBorderX: 520, dragging: false, dotY: 252,
+  step: '① 待机：指针停在窗口边缘',
+  desc: '指针（白圈黑点）移到窗口右边框上，猫照常待在指针旁（idle / sit），此时不做任何动作。',
+  cat: { type: 'sit', t: 0.35, offX: 64, offY: 24 }
+});
+panel(812, 100, PWID, PHEI, {
+  borderX: 574, baseBorderX: 520, dragging: true, dragPx: 54, dotY: 252,
+  step: '② 按住向右拖：咬住边框，开始使劲',
+  desc: '拖动位移超过 8px 即进入「拔河」：猫面朝拖动方向扒住边框，蓄力—猛拉 0.62s/拍，「嗯——」',
+  cat: { type: 'tug', k: 0.34, dir: 1, offX: 78, offY: 26, bubble: '嗯——！' }
+});
+panel(30, 594, PWID, PHEI, {
+  borderX: 704, baseBorderX: 520, dragging: true, dragPx: 184, dotY: 252,
+  step: '③ 继续拖：拖多远，猫就被拉多长',
+  desc: '拉伸量随拖动距离升到最大（+190px ≈ 1.0），拖得越快节拍越快、抖动越凶；猛拉拍冒用力线。',
+  cat: { type: 'tug', k: 1.0, dir: 1, offX: 96, offY: 26, bubble: '嘿——咻！', impact: 1, sweat: true }
+});
+panel(812, 594, PWID, PHEI, {
+  borderX: 704, baseBorderX: 520, dragging: false, dotY: 252,
+  step: '④ 松手：嘣地弹回，坐好收工',
+  desc: '松开鼠标：0.18 秒内弹回原形（可选「嘣~」轻响），甩甩头坐回指针旁；窗口停在新宽度。',
+  cat: { type: 'sit', t: 0.62, offX: 62, offY: 24, bubble: '嘣~' }
+});
+
+txt('待确认：① 主动作是否采用「拔河猫」 ② 音效开/关 ③ 是否加“拖动窗口（标题栏）也做动作”的 v2 设想 ④ 托盘开关名称', 36, 1100, 14.5, 'rgba(190,214,236,.72)', '500');
+document.getElementById('err').textContent = window.__errs.join('\n');
+} catch (e) { document.getElementById('err').textContent = 'FATAL ' + (e.stack || e.message); }
+</script></body></html>
