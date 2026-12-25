@@ -1,4 +1,6 @@
 # 临时产物
 _sdk/wv2.zip
-tests/smoke.log
+tests/*.log
+tests/out/*.exe
+tests/out/tug-*.png
 *.tmp

@@ -8,6 +8,7 @@ param(
     [int]$ToggleMs = 0,
     [int]$PressMs = 0,
     [int]$WheelMs = 0,
+    [int]$TugMs = 0,
     [string]$Scale = "",
     [string]$Coat = "",
     [string]$Pointer = "",
@@ -51,6 +52,7 @@ try {
     if ($PressMs -gt 0) { $env:CC_TEST_PRESS_MS = "$PressMs" } else { Remove-Item Env:CC_TEST_PRESS_MS -ErrorAction SilentlyContinue }
     if ($Pointer) { $env:CC_TEST_POINTER = $Pointer } else { Remove-Item Env:CC_TEST_POINTER -ErrorAction SilentlyContinue }
     if ($WheelMs -gt 0) { $env:CC_TEST_WHEEL_MS = "$WheelMs" } else { Remove-Item Env:CC_TEST_WHEEL_MS -ErrorAction SilentlyContinue }
+    if ($TugMs -gt 0) { $env:CC_TEST_TUG_MS = "$TugMs" } else { Remove-Item Env:CC_TEST_TUG_MS -ErrorAction SilentlyContinue }
 
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $p = Start-Process -FilePath $exe -PassThru
@@ -74,7 +76,7 @@ try {
     if (-not $p.WaitForExit(15000)) { $p.Kill(); "TIMEOUT - killed" } else { "exit code: $($p.ExitCode) after $($sw.ElapsedMilliseconds)ms" }
 }
 finally {
-    Remove-Item Env:CC_TEST_QUIT_MS, Env:CC_TEST_TOGGLE_MS, Env:CC_TEST_PRESS_MS, Env:CC_TEST_POINTER, Env:CC_TEST_WHEEL_MS -ErrorAction SilentlyContinue
+    Remove-Item Env:CC_TEST_QUIT_MS, Env:CC_TEST_TOGGLE_MS, Env:CC_TEST_PRESS_MS, Env:CC_TEST_POINTER, Env:CC_TEST_WHEEL_MS, Env:CC_TEST_TUG_MS -ErrorAction SilentlyContinue
     if ($hadSettings) { [IO.File]::WriteAllText($settingsFile, $backup) } else { Remove-Item $settingsFile -ErrorAction SilentlyContinue }
 }
 if (Test-Path $log) { "---- log ----"; Get-Content $log }

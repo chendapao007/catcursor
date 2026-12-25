@@ -57,7 +57,32 @@ namespace CatCursorLite
         // ---- global low level mouse hook ----
         const int WH_MOUSE_LL = 14;
         const int WM_LBUTTONDOWN = 0x0201, WM_RBUTTONDOWN = 0x0204, WM_MBUTTONDOWN = 0x0207;
+        const int WM_LBUTTONUP = 0x0202, WM_RBUTTONUP = 0x0205, WM_MBUTTONUP = 0x0208;
         const int WM_XBUTTONDOWN = 0x020B, WM_MOUSEWHEEL = 0x020A, WM_MOUSEHWHEEL = 0x020E;
+
+        // ---- window / hit-test helpers (window-resize "tug" detection) ----
+        public const int GWL_STYLE = -16;
+        public const int WS_THICKFRAME = 0x00040000;
+        public const int WS_MAXIMIZE = 0x01000000;
+        public const uint WM_NCHITTEST = 0x0084;
+        public const uint GA_ROOT = 2;
+        public const uint SMTO_BLOCK = 0x0001;
+        public const uint SMTO_ABORTIFHUNG = 0x0002;
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+        [DllImport("user32.dll")]
+        public static extern bool IsWindow(IntPtr hWnd);
+        [DllImport("user32.dll")]
+        public static extern bool IsWindowVisible(IntPtr hWnd);
+        [DllImport("user32.dll")]
+        public static extern bool IsIconic(IntPtr hWnd);
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out RECT pvAttribute, int cbAttribute);
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern IntPtr SetWindowsHookEx(int idHook, HookProc lpfn, IntPtr hMod, uint dwThreadId);
@@ -156,6 +181,8 @@ namespace CatCursorLite
 
         /// <summary>Raw button code: "L", "R", "M", "X1", "X2".</summary>
         public event Action<string> ButtonDown;
+        /// <summary>Raw button code: "L", "R", "M".</summary>
+        public event Action<string> ButtonUp;
         /// <summary>Wheel delta (multiples of 120 per notch).</summary>
         public event Action<int> Wheel;
         public event Action<int> HWheel;
@@ -188,6 +215,9 @@ namespace CatCursorLite
                         string btn = ((x.mouseData >> 16) & 0xFFFF) == 1 ? "X1" : "X2";
                         if (ButtonDown != null) ButtonDown(btn);
                     }
+                    else if (msg == 0x0202) { if (ButtonUp != null) ButtonUp("L"); }
+                    else if (msg == 0x0205) { if (ButtonUp != null) ButtonUp("R"); }
+                    else if (msg == 0x0208) { if (ButtonUp != null) ButtonUp("M"); }
                     else if (msg == 0x020A)
                     {
                         Native.MSLLHOOKSTRUCT w = (Native.MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.MSLLHOOKSTRUCT));

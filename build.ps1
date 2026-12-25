@@ -23,7 +23,7 @@ Write-Host "[1/3] compiling CatCursorLite.exe ..."
     /win32icon:"$root\icon.ico" /win32manifest:"$src\app.manifest" `
     /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Net.Http.dll `
     "/r:$sdk\lib\net462\Microsoft.Web.WebView2.Core.dll" `
-    "$src\Program.cs" "$src\TrayContext.cs" "$src\OverlayForm.cs" "$src\Native.cs" "$src\DComp.cs" "$src\Settings.cs" 2>&1 | ForEach-Object { Write-Host $_ }
+    "$src\Program.cs" "$src\TrayContext.cs" "$src\OverlayForm.cs" "$src\Native.cs" "$src\ResizeProbe.cs" "$src\DComp.cs" "$src\Settings.cs" 2>&1 | ForEach-Object { Write-Host $_ }
 if ($LASTEXITCODE -ne 0) { throw "csc failed" }
 
 Write-Host "[2/3] copying WebView2 runtime bits + web assets ..."

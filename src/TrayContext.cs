@@ -33,6 +33,18 @@ namespace CatCursorLite
         double lastLeftDown = -1e9;
         bool quitting;
 
+        // 拖动窗口改大小 -> 「拔河猫」（设计稿：design\拖动窗口大小-动作设计稿.md）
+        bool tugPending;            // 左键按在缩放热区上，还没拖出 8px
+        bool tugActive;             // 正在拖动
+        OverlayForm tugForm;
+        IntPtr tugHwnd = IntPtr.Zero;
+        double tugStartX, tugStartY;
+        double tugPrevX, tugPrevY, tugPrevMs;
+        double tugE, tugSpeed;
+        int tugDir = 1;
+        double tugSentE = -1, tugSentSpeed = -1;
+        int tugSentDir;
+
         NotifyIcon tray;
         ContextMenuStrip menu;
         MouseHook hook;
@@ -53,6 +65,7 @@ namespace CatCursorLite
 
             hook = new MouseHook();
             hook.ButtonDown += OnHookButton;
+            hook.ButtonUp += OnHookButtonUp;
             hook.Wheel += OnHookWheel;
             hook.HWheel += OnHookHWheel;
             hook.Error += delegate(string m) { Dbg("hook error: " + m); };
@@ -147,6 +160,7 @@ namespace CatCursorLite
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(Item("音效", settings.sound, delegate { SetSetting("sound", !settings.sound); }));
             menu.Items.Add(Item("隐藏系统指针", settings.hideCursor, delegate { SetSetting("hideCursor", !settings.hideCursor); }));
+            menu.Items.Add(Item("拖动窗口时使劲", settings.windowTug, delegate { SetSetting("windowTug", !settings.windowTug); }));
             menu.Items.Add(Item("开机自启", settings.autoStart, delegate { SetSetting("autoStart", !settings.autoStart); }));
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(Item("喵一声", false, delegate { TriggerMeow(); }));
@@ -191,6 +205,7 @@ namespace CatCursorLite
             else if (key == "sound") { bool v = (bool)value; if (settings.sound == v) return; settings.sound = v; }
             else if (key == "hideCursor") { bool v = (bool)value; if (settings.hideCursor == v) return; settings.hideCursor = v; }
             else if (key == "autoStart") { bool v = (bool)value; if (settings.autoStart == v) return; settings.autoStart = v; }
+            else if (key == "windowTug") { bool v = (bool)value; if (settings.windowTug == v) return; settings.windowTug = v; }
             else return;
 
             Dbg("setting " + key + " = " + value);
@@ -203,10 +218,12 @@ namespace CatCursorLite
             BuildMenu();
             BroadcastConfig();
             if (changedKey == "autoStart") AutoStart.Set(settings.autoStart, ExePath);
+            if (changedKey == "windowTug" && !settings.windowTug) CancelTug("setting off");
             if (changedKey == "paused")
             {
                 if (settings.paused)
                 {
+                    CancelTug("paused");
                     foreach (OverlayForm f in overlays) f.HideOverlay();
                     activeKey = null;
                 }
@@ -425,6 +442,9 @@ namespace CatCursorLite
                 lastY = ly;
                 e.SendPointer(lx, ly);
             }
+
+            // 拖动窗口改大小：「拔河猫」进度推进（也要在指针没动时跑，速度才会衰减）
+            UpdateTug(pt, e);
         }
 
         // ------------------------------------------------------------------
@@ -458,6 +478,27 @@ namespace CatCursorLite
             lastX = lx;
             lastY = ly;
             e.SendPointer(lx, ly);
+
+            // 「拔河猫」：左键按在窗口的缩放热区（边/角）上 → 先不发 press，等拖出 8px 再进入动作；
+            // 原地松手（没拖动）在 OnHookButtonUp 里补一次普通点击，不影响原来的单击行为。
+            if (raw == "L" && settings.windowTug)
+            {
+                ResizeHit hit = ResizeProbe.HitTest(pt.X, pt.Y);
+                if (hit != null)
+                {
+                    tugPending = true;
+                    tugActive = false;
+                    tugForm = e;
+                    tugHwnd = hit.Hwnd;
+                    tugStartX = pt.X; tugStartY = pt.Y;
+                    tugPrevX = pt.X; tugPrevY = pt.Y;
+                    tugPrevMs = clock.Elapsed.TotalMilliseconds;
+                    tugE = 0; tugSpeed = 0; tugDir = 1;
+                    Dbg("tug pending ht=" + hit.HT + " hwnd=0x" + hit.Hwnd.ToInt64().ToString("X") + " at " + pt.X + "," + pt.Y);
+                    return;
+                }
+            }
+
             e.SendPress(button, lx, ly);
 
             if (raw == "L")
@@ -473,6 +514,151 @@ namespace CatCursorLite
                     lastLeftDown = now;
                 }
             }
+        }
+
+        void OnHookButtonUp(string raw)
+        {
+            if (raw != "L") return;
+            if (quitting) return;
+            if (tugActive)
+            {
+                EndTug("mouse up");
+                return;
+            }
+            if (tugPending)
+            {
+                // 按在缩放热区上但没有拖（<8px）：当作普通左键单击，补发 press（含双击喵叫判定）
+                tugPending = false;
+                if (settings.paused) return;
+                Native.POINT pt;
+                if (!GetPointer(out pt)) return;
+                double lx, ly;
+                OverlayForm e = Locate(pt, out lx, out ly);
+                if (e == null) return;
+                lastKey = e.DisplayId;
+                lastX = lx;
+                lastY = ly;
+                e.SendPointer(lx, ly);
+                e.SendPress("left", lx, ly);
+                double now = clock.Elapsed.TotalMilliseconds;
+                if (now - lastLeftDown < 320)
+                {
+                    e.SendMeow(1);
+                    lastLeftDown = -1e9;
+                }
+                else
+                {
+                    lastLeftDown = now;
+                }
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // 「拔河猫」：拖动窗口边/角改变大小（见 design\拖动窗口大小-动作设计稿.md）
+        // ------------------------------------------------------------------
+        bool WindowStillThere()
+        {
+            if (tugHwnd == IntPtr.Zero) return false;
+            if (!Native.IsWindow(tugHwnd)) return false;
+            if (!Native.IsWindowVisible(tugHwnd)) return false;
+            if (Native.IsIconic(tugHwnd)) return false;
+            return true;
+        }
+
+        void UpdateTug(Native.POINT pt, OverlayForm e)
+        {
+            if (!settings.windowTug)
+            {
+                if (tugActive || tugPending) CancelTug("disabled");
+                return;
+            }
+
+            double now = clock.Elapsed.TotalMilliseconds;
+
+            if (tugPending && !tugActive)
+            {
+                if (!WindowStillThere())
+                {
+                    tugPending = false;
+                    Dbg("tug pending dropped (window gone)");
+                }
+                else
+                {
+                    double pdx = pt.X - tugStartX, pdy = pt.Y - tugStartY;
+                    if (pdx * pdx + pdy * pdy > 64.0)   // 拖出 8px 才算真的在拖
+                    {
+                        tugPending = false;
+                        tugActive = true;
+                        tugE = 0; tugSpeed = 0;
+                        tugDir = pdx > 0 ? 1 : (pdx < 0 ? -1 : 1);
+                        tugPrevX = pt.X; tugPrevY = pt.Y; tugPrevMs = now;
+                        tugForm = e;
+                        tugSentE = 0; tugSentDir = tugDir; tugSentSpeed = 0;
+                        if (tugForm != null) tugForm.SendTug("start", tugDir, 0, 0);
+                        Dbg("tug start dir=" + tugDir + " hwnd=0x" + tugHwnd.ToInt64().ToString("X") + " overlay=" + (e != null ? e.DisplayId : "?"));
+                    }
+                }
+            }
+
+            if (!tugActive) return;
+
+            if (!WindowStillThere())
+            {
+                EndTug("window gone");
+                return;
+            }
+
+            // 拖过屏幕边界：把动作交给另一块屏的 overlay
+            if (e != null && tugForm != null && e != tugForm)
+            {
+                try { tugForm.SendTug("end", tugDir, tugE, tugSpeed); } catch { }
+                tugForm = e;
+                tugForm.SendTug("start", tugDir, tugE, tugSpeed);
+                tugSentE = tugE; tugSentDir = tugDir; tugSentSpeed = tugSpeed;
+                Dbg("tug handover to " + e.DisplayId);
+            }
+
+            double dx = pt.X - tugStartX, dy = pt.Y - tugStartY;
+            double dist = Math.Sqrt(dx * dx + dy * dy);
+            if (Math.Abs(dx) >= 6) tugDir = dx > 0 ? 1 : -1;
+            double ne = dist / 190.0;          // 拖 190px 拉满
+            if (ne > 1) ne = 1;
+            tugE = ne;
+
+            double dtMs = now - tugPrevMs;
+            if (dtMs > 0)
+            {
+                double vx = pt.X - tugPrevX, vy = pt.Y - tugPrevY;
+                double v = Math.Sqrt(vx * vx + vy * vy) / (dtMs / 1000.0);   // px/s
+                double inst = v / 2400.0;                                     // 2400 px/s -> 1
+                if (inst > 1) inst = 1;
+                tugSpeed += (inst - tugSpeed) * (1.0 - Math.Exp(-dtMs / 140.0));   // EMA τ=140ms，静止时衰减到 0
+                tugPrevMs = now;
+            }
+            tugPrevX = pt.X; tugPrevY = pt.Y;
+
+            if (tugForm != null && (Math.Abs(tugE - tugSentE) > 0.004 || tugDir != tugSentDir || Math.Abs(tugSpeed - tugSentSpeed) > 0.02))
+            {
+                tugForm.SendTug("update", tugDir, tugE, tugSpeed);
+                tugSentE = tugE; tugSentDir = tugDir; tugSentSpeed = tugSpeed;
+            }
+        }
+
+        void EndTug(string reason)
+        {
+            if (!tugActive) return;
+            tugActive = false;
+            tugPending = false;
+            OverlayForm f = tugForm;
+            tugForm = null;
+            if (f != null) f.SendTug("end", tugDir, tugE, tugSpeed);
+            Dbg("tug end (" + reason + ") e=" + tugE.ToString("0.00") + " speed=" + tugSpeed.ToString("0.00"));
+        }
+
+        void CancelTug(string reason)
+        {
+            tugPending = false;
+            if (tugActive) EndTug(reason);
         }
 
         void OnHookWheel(int delta)
@@ -520,6 +706,7 @@ namespace CatCursorLite
             try { if (quitTimer != null) quitTimer.Stop(); } catch { }
             try { hook.Dispose(); } catch { }
             try { SystemEvents.DisplaySettingsChanged -= OnDisplayChanged; } catch { }
+            try { CancelTug("quit"); } catch { }
             try { if (tray != null) { tray.Visible = false; tray.Dispose(); tray = null; } } catch { }
             try { DestroyOverlays(); } catch { }
             try { bool ok = CursorHider.Show(); Dbg("cursor restored ok=" + ok); } catch { }
@@ -626,6 +813,132 @@ namespace CatCursorLite
                 };
                 t.Start();
             }
+
+            // 合成一段「拔河」消息序列（不经过真实鼠标/窗口，只验证 overlay 页面侧的动作与过渡）
+            string ttug = Environment.GetEnvironmentVariable("CC_TEST_TUG_MS");
+            if (!string.IsNullOrEmpty(ttug) && int.TryParse(ttug, out ms) && ms > 0
+                && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CC_TEST_TUG_DRAG")))
+            {
+                Timer tt = new Timer();
+                tt.Interval = ms;
+                tt.Tick += delegate
+                {
+                    tt.Stop();
+                    Dbg("test tug: synthetic sequence scheduled");
+                    RunTestTugSequence();
+                };
+                tt.Start();
+            }
+
+            // 虚拟指针拖动：走完整的宿主链路（ResizeProbe 命中真实窗口边 → pending → 拖出 8px → active → 松手），
+            // 但不注入真实鼠标事件。CC_TEST_TUG_DRAG="x,y,dx,steps,stepMs,holdMs"，触发时间为 CC_TEST_TUG_MS（默认 2500）。
+            string tugDrag = Environment.GetEnvironmentVariable("CC_TEST_TUG_DRAG");
+            if (!string.IsNullOrEmpty(tugDrag))
+            {
+                string[] dp = tugDrag.Split(',');
+                int tx, ty, ddx, dsteps, dstepMs, dholdMs;
+                if (dp.Length >= 6 && int.TryParse(dp[0], out tx) && int.TryParse(dp[1], out ty) &&
+                    int.TryParse(dp[2], out ddx) && int.TryParse(dp[3], out dsteps) &&
+                    int.TryParse(dp[4], out dstepMs) && int.TryParse(dp[5], out dholdMs) && dsteps > 0)
+                {
+                    testDragX = tx; testDragY = ty; testDragDx = ddx; testDragSteps = dsteps;
+                    testDragStepMs = dstepMs; testDragHoldMs = dholdMs;
+                    int trigMs = 2500;
+                    string tt0 = Environment.GetEnvironmentVariable("CC_TEST_TUG_MS");
+                    if (!string.IsNullOrEmpty(tt0) && int.TryParse(tt0, out ms) && ms > 0) trigMs = ms;
+                    Timer td = new Timer();
+                    td.Interval = trigMs;
+                    td.Tick += delegate { td.Stop(); td.Dispose(); StartTestTugDrag(); };
+                    td.Start();
+                }
+            }
+        }
+
+        int testDragX, testDragY, testDragDx, testDragSteps, testDragStepMs, testDragHoldMs;
+
+        void StartTestTugDrag()
+        {
+            testPointerSet = true;
+            testPointerX = testDragX;
+            testPointerY = testDragY;
+            Dbg("test drag: virtual pointer at " + testDragX + "," + testDragY);
+            Timer wait0 = new Timer();
+            wait0.Interval = 260;
+            wait0.Tick += delegate
+            {
+                wait0.Stop();
+                wait0.Dispose();
+                Dbg("test drag: button down at " + testPointerX + "," + testPointerY);
+                OnHookButton("L");
+                Timer mv = new Timer();
+                mv.Interval = testDragStepMs;
+                int i = 0;
+                mv.Tick += delegate
+                {
+                    mv.Stop();
+                    i++;
+                    testPointerX = testDragX + (int)Math.Round((double)testDragDx * i / testDragSteps);
+                    testPointerY = testDragY;
+                    if (i >= testDragSteps)
+                    {
+                        mv.Dispose();
+                        Dbg("test drag: reached +" + testDragDx + "px, holding " + testDragHoldMs + "ms");
+                        Timer hold = new Timer();
+                        hold.Interval = testDragHoldMs;
+                        hold.Tick += delegate
+                        {
+                            hold.Stop();
+                            hold.Dispose();
+                            Dbg("test drag: button up at " + testPointerX + "," + testPointerY);
+                            OnHookButtonUp("L");
+                        };
+                        hold.Start();
+                    }
+                    else
+                    {
+                        mv.Start();
+                    }
+                };
+                mv.Start();
+            };
+            wait0.Start();
+        }
+
+        void RunTestTugSequence()
+        {
+            if (activeKey == null) { Dbg("test tug: no active overlay"); return; }
+            OverlayForm f = FindOverlay(activeKey);
+            if (f == null) return;
+            Dbg("test tug: start e=0.15");
+            f.SendTug("start", 1, 0.15, 0.4);
+            ChainTestTug(f, 0);
+        }
+
+        void ChainTestTug(OverlayForm f, int i)
+        {
+            int[] wait = { 180, 180, 180, 460, 400 };
+            double[] ev = { 0.45, 0.75, 1.0, 1.0, 1.0 };
+            double[] sp = { 0.6, 0.8, 0.95, 0.4, 0.3 };
+            if (i >= wait.Length) return;
+            Timer t = new Timer();
+            t.Interval = wait[i];
+            t.Tick += delegate
+            {
+                t.Stop();
+                t.Dispose();
+                if (i == wait.Length - 1)
+                {
+                    f.SendTug("end", 1, ev[i], sp[i]);
+                    Dbg("test tug: end");
+                }
+                else
+                {
+                    f.SendTug("update", 1, ev[i], sp[i]);
+                    Dbg("test tug: update e=" + ev[i] + " speed=" + sp[i]);
+                    ChainTestTug(f, i + 1);
+                }
+            };
+            t.Start();
         }
 
         protected override void Dispose(bool disposing)

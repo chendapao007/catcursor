@@ -56,11 +56,13 @@
     Object.assign(cfg, next);
     if (window.CatRig && window.CatRig.COATS[cfg.coat]) window.CatRig.coat = cfg.coat;
     window.Sound.setEnabled(cfg.sound);
+    if (window.CatTug && window.CatTug.setSound) window.CatTug.setSound(cfg.sound);
     if (ctrl && cfg.scale !== curScale) {
       ctrl.setScale(cfg.scale);
       curScale = cfg.scale;
     }
     if (cfg.paused) {
+      if (window.CatTug && window.CatTug.reset) window.CatTug.reset();
       ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
     }
   }
@@ -90,9 +92,30 @@
     } catch (err) {
       return;
     }
+
+    // 「拔河猫」：拖动窗口边/角改大小时，覆写姿态并把猫锚到指针（嘴咬住边框）
+    const tug = window.CatTug;
+    let tugInfo = null;
+    if (tug) {
+      tugInfo = tug.update(dt);
+      if (tugInfo) {
+        const st = tug.state;
+        const pullPose = tug.buildPose(st.k, st.dir, st.t, st.impact);
+        view.pose = window.CatPose.lerp(view.pose, pullPose, tugInfo.fade);
+        const sc = view.scale || curScale;
+        const pinX = px - st.dir * (50 + 21 * st.k) * sc;
+        const pinY = py + 19 * sc;
+        view.x = view.x + (pinX - view.x) * tugInfo.fade;
+        view.y = view.y + (pinY - view.y) * tugInfo.fade;
+      }
+    }
+
     ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
     drawDot(px, py);
     window.CatRig.draw(ctx, view.pose, { x: view.x, y: view.y, scale: view.scale });
+    if (tugInfo && tugInfo.sweat > 0 && tug) {
+      tug.drawSweat(ctx, px, py, view.scale, tug.state.dir, tugInfo.sweat);
+    }
   }
 
   const api = window.catAPI;
@@ -110,6 +133,7 @@
     });
 
     api.onPress((e) => {
+      if (window.CatTug && window.CatTug.dragging) return;
       px = e.x;
       py = e.y;
       hasPointer = true;
@@ -118,13 +142,21 @@
     });
 
     api.onScroll((e) => {
+      if (window.CatTug && window.CatTug.dragging) return;
       if (ctrl) ctrl.scroll(e.dx, e.dy, performance.now());
     });
 
     api.onMeow((e) => {
+      if (window.CatTug && window.CatTug.dragging) return;
       ensureController();
       if (ctrl) ctrl.meow(e && e.loud != null ? e.loud : 1);
     });
+
+    if (api.onTug) {
+      api.onTug((d) => {
+        if (window.CatTug) window.CatTug.onMessage(d);
+      });
+    }
 
     api.onConfig((c) => applyConfig(c));
   }

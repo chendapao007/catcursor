@@ -9,7 +9,8 @@
     onPress: function (cb) { map['cc:press'] = cb; },
     onScroll: function (cb) { map['cc:scroll'] = cb; },
     onMeow: function (cb) { map['cc:meow'] = cb; },
-    onConfig: function (cb) { map['cc:config'] = cb; }
+    onConfig: function (cb) { map['cc:config'] = cb; },
+    onTug: function (cb) { map['cc:tug'] = cb; }
   };
 
   if (window.chrome && window.chrome.webview) {
