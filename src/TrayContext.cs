@@ -41,9 +41,9 @@ namespace CatCursorLite
         double tugStartX, tugStartY;
         double tugPrevX, tugPrevY, tugPrevMs;
         double tugE, tugSpeed;
-        int tugDir = 1;
+        int tugSector;              // 8 方向扇区：0→ 1↘ 2↓ 3↙ 4← 5↖ 6↑ 7↗（屏幕坐标，y 向下）
         double tugSentE = -1, tugSentSpeed = -1;
-        int tugSentDir;
+        int tugSentSector;
 
         NotifyIcon tray;
         ContextMenuStrip menu;
@@ -493,7 +493,7 @@ namespace CatCursorLite
                     tugStartX = pt.X; tugStartY = pt.Y;
                     tugPrevX = pt.X; tugPrevY = pt.Y;
                     tugPrevMs = clock.Elapsed.TotalMilliseconds;
-                    tugE = 0; tugSpeed = 0; tugDir = 1;
+                    tugE = 0; tugSpeed = 0; tugSector = 0;
                     Dbg("tug pending ht=" + hit.HT + " hwnd=0x" + hit.Hwnd.ToInt64().ToString("X") + " at " + pt.X + "," + pt.Y);
                     return;
                 }
@@ -590,12 +590,12 @@ namespace CatCursorLite
                         tugPending = false;
                         tugActive = true;
                         tugE = 0; tugSpeed = 0;
-                        tugDir = pdx > 0 ? 1 : (pdx < 0 ? -1 : 1);
+                        tugSector = SectorFromVector(pdx, pdy);
                         tugPrevX = pt.X; tugPrevY = pt.Y; tugPrevMs = now;
                         tugForm = e;
-                        tugSentE = 0; tugSentDir = tugDir; tugSentSpeed = 0;
-                        if (tugForm != null) tugForm.SendTug("start", tugDir, 0, 0);
-                        Dbg("tug start dir=" + tugDir + " hwnd=0x" + tugHwnd.ToInt64().ToString("X") + " overlay=" + (e != null ? e.DisplayId : "?"));
+                        tugSentE = 0; tugSentSector = tugSector; tugSentSpeed = 0;
+                        if (tugForm != null) tugForm.SendTug("start", tugSector, 0, 0);
+                        Dbg("tug start sector=" + tugSector + TugSectorNames[tugSector] + " hwnd=0x" + tugHwnd.ToInt64().ToString("X") + " overlay=" + (e != null ? e.DisplayId : "?"));
                     }
                 }
             }
@@ -611,16 +611,27 @@ namespace CatCursorLite
             // 拖过屏幕边界：把动作交给另一块屏的 overlay
             if (e != null && tugForm != null && e != tugForm)
             {
-                try { tugForm.SendTug("end", tugDir, tugE, tugSpeed); } catch { }
+                try { tugForm.SendTug("end", tugSector, tugE, tugSpeed); } catch { }
                 tugForm = e;
-                tugForm.SendTug("start", tugDir, tugE, tugSpeed);
-                tugSentE = tugE; tugSentDir = tugDir; tugSentSpeed = tugSpeed;
+                tugForm.SendTug("start", tugSector, tugE, tugSpeed);
+                tugSentE = tugE; tugSentSector = tugSector; tugSentSpeed = tugSpeed;
                 Dbg("tug handover to " + e.DisplayId);
             }
 
             double dx = pt.X - tugStartX, dy = pt.Y - tugStartY;
             double dist = Math.Sqrt(dx * dx + dy * dy);
-            if (Math.Abs(dx) >= 6) tugDir = dx > 0 ? 1 : -1;
+            // 8 方向：用「起点 → 当前点」的位移方向选扇区（每 45° 一个），
+            // 切扇区带迟滞：位移 ≥14px 且方向进入新扇区中心 ±18° 以内才切，避免在边界上来回跳
+            if (dist >= 14.0)
+            {
+                int cand = SectorFromVector(dx, dy);
+                if (cand != tugSector)
+                {
+                    double a = Math.Atan2(dy, dx);
+                    double off = Math.Abs(NormalizeAngle(a - cand * (Math.PI / 4.0)));
+                    if (off <= 0.32) tugSector = cand;
+                }
+            }
             double ne = dist / 190.0;          // 拖 190px 拉满
             if (ne > 1) ne = 1;
             tugE = ne;
@@ -637,11 +648,29 @@ namespace CatCursorLite
             }
             tugPrevX = pt.X; tugPrevY = pt.Y;
 
-            if (tugForm != null && (Math.Abs(tugE - tugSentE) > 0.004 || tugDir != tugSentDir || Math.Abs(tugSpeed - tugSentSpeed) > 0.02))
+            if (tugForm != null && (Math.Abs(tugE - tugSentE) > 0.004 || tugSector != tugSentSector || Math.Abs(tugSpeed - tugSentSpeed) > 0.02))
             {
-                tugForm.SendTug("update", tugDir, tugE, tugSpeed);
-                tugSentE = tugE; tugSentDir = tugDir; tugSentSpeed = tugSpeed;
+                tugForm.SendTug("update", tugSector, tugE, tugSpeed);
+                tugSentE = tugE; tugSentSector = tugSector; tugSentSpeed = tugSpeed;
             }
+        }
+
+        static readonly string[] TugSectorNames = { "→", "↘", "↓", "↙", "←", "↖", "↑", "↗" };
+
+        static double NormalizeAngle(double a)
+        {
+            while (a > Math.PI) a -= Math.PI * 2.0;
+            while (a < -Math.PI) a += Math.PI * 2.0;
+            return a;
+        }
+
+        // 屏幕坐标（y 向下）：0=→ 1=↘ 2=↓ 3=↙ 4=← 5=↖ 6=↑ 7=↗
+        static int SectorFromVector(double dx, double dy)
+        {
+            double a = Math.Atan2(dy, dx);
+            int s = (int)Math.Round(a / (Math.PI / 4.0));
+            s = ((s % 8) + 8) % 8;
+            return s;
         }
 
         void EndTug(string reason)
@@ -651,8 +680,8 @@ namespace CatCursorLite
             tugPending = false;
             OverlayForm f = tugForm;
             tugForm = null;
-            if (f != null) f.SendTug("end", tugDir, tugE, tugSpeed);
-            Dbg("tug end (" + reason + ") e=" + tugE.ToString("0.00") + " speed=" + tugSpeed.ToString("0.00"));
+            if (f != null) f.SendTug("end", tugSector, tugE, tugSpeed);
+            Dbg("tug end (" + reason + ") e=" + tugE.ToString("0.00") + " speed=" + tugSpeed.ToString("0.00") + " sector=" + tugSector + TugSectorNames[tugSector]);
         }
 
         void CancelTug(string reason)
@@ -831,17 +860,18 @@ namespace CatCursorLite
             }
 
             // 虚拟指针拖动：走完整的宿主链路（ResizeProbe 命中真实窗口边 → pending → 拖出 8px → active → 松手），
-            // 但不注入真实鼠标事件。CC_TEST_TUG_DRAG="x,y,dx,steps,stepMs,holdMs"，触发时间为 CC_TEST_TUG_MS（默认 2500）。
+            // 但不注入真实鼠标事件。CC_TEST_TUG_DRAG="x,y,dx,steps,stepMs,holdMs[,dy]"，触发时间为 CC_TEST_TUG_MS（默认 2500）。
             string tugDrag = Environment.GetEnvironmentVariable("CC_TEST_TUG_DRAG");
             if (!string.IsNullOrEmpty(tugDrag))
             {
                 string[] dp = tugDrag.Split(',');
-                int tx, ty, ddx, dsteps, dstepMs, dholdMs;
+                int tx, ty, ddx, dsteps, dstepMs, dholdMs, ddy = 0;
                 if (dp.Length >= 6 && int.TryParse(dp[0], out tx) && int.TryParse(dp[1], out ty) &&
                     int.TryParse(dp[2], out ddx) && int.TryParse(dp[3], out dsteps) &&
-                    int.TryParse(dp[4], out dstepMs) && int.TryParse(dp[5], out dholdMs) && dsteps > 0)
+                    int.TryParse(dp[4], out dstepMs) && int.TryParse(dp[5], out dholdMs) && dsteps > 0 &&
+                    (dp.Length < 7 || int.TryParse(dp[6], out ddy)))
                 {
-                    testDragX = tx; testDragY = ty; testDragDx = ddx; testDragSteps = dsteps;
+                    testDragX = tx; testDragY = ty; testDragDx = ddx; testDragDy = ddy; testDragSteps = dsteps;
                     testDragStepMs = dstepMs; testDragHoldMs = dholdMs;
                     int trigMs = 2500;
                     string tt0 = Environment.GetEnvironmentVariable("CC_TEST_TUG_MS");
@@ -854,7 +884,7 @@ namespace CatCursorLite
             }
         }
 
-        int testDragX, testDragY, testDragDx, testDragSteps, testDragStepMs, testDragHoldMs;
+        int testDragX, testDragY, testDragDx, testDragDy, testDragSteps, testDragStepMs, testDragHoldMs;
 
         void StartTestTugDrag()
         {
@@ -878,11 +908,11 @@ namespace CatCursorLite
                     mv.Stop();
                     i++;
                     testPointerX = testDragX + (int)Math.Round((double)testDragDx * i / testDragSteps);
-                    testPointerY = testDragY;
+                    testPointerY = testDragY + (int)Math.Round((double)testDragDy * i / testDragSteps);
                     if (i >= testDragSteps)
                     {
                         mv.Dispose();
-                        Dbg("test drag: reached +" + testDragDx + "px, holding " + testDragHoldMs + "ms");
+                        Dbg("test drag: reached " + testDragDx + "," + testDragDy + "px, holding " + testDragHoldMs + "ms");
                         Timer hold = new Timer();
                         hold.Interval = testDragHoldMs;
                         hold.Tick += delegate
@@ -909,10 +939,16 @@ namespace CatCursorLite
             if (activeKey == null) { Dbg("test tug: no active overlay"); return; }
             OverlayForm f = FindOverlay(activeKey);
             if (f == null) return;
-            Dbg("test tug: start e=0.15");
-            f.SendTug("start", 1, 0.15, 0.4);
+            testTugSector = 0;
+            string ts = Environment.GetEnvironmentVariable("CC_TEST_TUG_SECTOR");
+            int sv;
+            if (!string.IsNullOrEmpty(ts) && int.TryParse(ts, out sv)) testTugSector = ((sv % 8) + 8) % 8;
+            Dbg("test tug: start e=0.15 sector=" + testTugSector);
+            f.SendTug("start", testTugSector, 0.15, 0.4);
             ChainTestTug(f, 0);
         }
+
+        int testTugSector = 0;
 
         void ChainTestTug(OverlayForm f, int i)
         {
@@ -928,12 +964,12 @@ namespace CatCursorLite
                 t.Dispose();
                 if (i == wait.Length - 1)
                 {
-                    f.SendTug("end", 1, ev[i], sp[i]);
+                    f.SendTug("end", testTugSector, ev[i], sp[i]);
                     Dbg("test tug: end");
                 }
                 else
                 {
-                    f.SendTug("update", 1, ev[i], sp[i]);
+                    f.SendTug("update", testTugSector, ev[i], sp[i]);
                     Dbg("test tug: update e=" + ev[i] + " speed=" + sp[i]);
                     ChainTestTug(f, i + 1);
                 }

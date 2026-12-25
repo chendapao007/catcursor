@@ -31,10 +31,11 @@ Cat cursor（catcursor.space）的 Windows 复刻版 —— **小体积版**。
 ## 功能
 
 - 猫跟着鼠标跑：走 → 追 → 停 1 秒坐下 → 久了趴下睡觉；鼠标点击 → 挥爪；双击（<320ms）→ 喵叫；滚轮 → 打滚。
-- **「拔河猫」拖动窗口改大小**（`design\拖动窗口大小-动作设计稿.md` 的方案 A）：按住任意可缩放窗口的边/角往外拖时，猫面朝拖动方向咬住边框，侧身拉成「长条猫」做拔河式循环——
-  - 拉伸量随拖动距离增大（拖 190px 拉满），越拉越长、前爪前伸、尾巴绷直、眯眼张嘴、耳朵后压；拖得越快节拍越快（0.62s/拍 → 0.44s/拍）、抖动越凶；每拍猛拉一下冒用力线 + 两颗汗滴。
-  - 松手 0.18 秒内「嘣」地弹回原形；拖出 8px 才算拖动，边框上原地单击不触发（照常挥爪/双击喵叫）；拖标题栏/选字/拖文件不触发。
-  - 8 个方向（左右上下 + 4 个角）全部支持；跨屏拖动会交接给目标屏的 overlay；暂停或关掉开关时立即收回。
+- **「拔河猫」拖动窗口改大小**（`design\拖动窗口大小-动作设计稿.md` 的方案 A，首版左右 → 现 8 方向旋转版）：按住任意可缩放窗口的边/角往外拖时，猫**站在拖动方向那一侧**（向左拖 → 猫在指针左边；向右拖 → 右边；上/下/斜向同理，共 8 个方向），面朝指针/边框、嘴咬住指针位置使劲，身体朝拖动方向拉成「长条猫」做拔河式循环——
+  - 拉伸量随拖动距离增大（拖 190px 拉满，从 0.30 起拉），越拉越长、前爪前伸、尾巴绷直、眯眼张嘴、耳朵后压；拖得越快节拍越快（0.62s/拍 → 0.44s/拍）、抖动越凶；每拍猛拉一下冒用力线 + 两颗汗滴。
+  - 方向切换用最短弧角度平滑（τ≈70ms）整体旋转过去；进入/退出时旋转角、姿态、位置都按 fade 连续过渡，不会「翻面」或瞬移；拖到一半拐弯（比如先向右再向下）猫会绕着指针平滑转到新方向。
+  - 松手 0.2 秒内「嘣」地弹回原形；拖出 8px 才算拖动，边框上原地单击不触发（照常挥爪/双击喵叫）；拖标题栏/选字/拖文件不触发。拖动中屏蔽 press/scroll/meow 和 controller 状态音，只留拔河自己的音效。
+  - 视口/屏幕边缘的裁剪照旧（猫画在所在屏幕的 overlay 里）；跨屏拖动会交接给目标屏的 overlay；暂停或关掉开关时立即收回。
   - 音效（跟随「音效」开关）：「嗯—」低吼 + 松手「嘣」的弹回声，由 `web\tug.js` 用 WebAudio 合成，没有新增音频文件。
   - 托盘菜单新增开关「拖动窗口时使劲」（默认开，设置键 `windowTug`）。
 - 托盘图标右键菜单（中文）：暂停猫猫 / 恢复猫猫、毛色（黑猫 / 橘色虎斑猫）、大小（小 / 中 / 大）、音效、隐藏系统指针、拖动窗口时使劲、开机自启、喵一声、退出猫猫指针（没有「官网」项，打开网页的代码也已移除）。
@@ -47,17 +48,17 @@ Cat cursor（catcursor.space）的 Windows 复刻版 —— **小体积版**。
 ```
 CatCursorLite\
 ├─ dist\                        发行目录（1.09 MB，整个拷走即可运行）
-│  ├─ CatCursorLite.exe            89,088  主程序（.NET Framework 4.8）
+│  ├─ CatCursorLite.exe            89,600  主程序（.NET Framework 4.8）
 │  ├─ CatCursorLite.exe.config        555  .NET 运行时/高 DPI 配置
 │  ├─ Microsoft.Web.WebView2.Core.dll 713,072  WebView2 托管 SDK（net462）
 │  ├─ WebView2Loader.dll          195,440  WebView2 原生加载器（win-x64）
 │  ├─ icon.ico                     35,579  托盘图标
 │  └─ web\
 │     ├─ cat_lib.js                85,461  猫的动画引擎（原站复刻，未改）
-│     ├─ overlay.js                 4,955  页面胶水（只加了 CatTug 接入：每帧覆写姿态/锚点、拖动中屏蔽 press/scroll/meow）
+│     ├─ overlay.js                 6,893  页面胶水（CatTug 接入：局部坐标系旋转绘制、fade 过渡、拖动中屏蔽 press/scroll/meow/状态音）
 │     ├─ overlay.html                 592  页面（多引一个 tug.js）
 │     ├─ sound.js                   5,003  WebAudio 音效（未改）
-│     ├─ tug.js                     8,984  新增：「拔河猫」姿态公式 / 节拍循环 / 过渡 / 汗滴 / 小音效
+│     ├─ tug.js                    10,844  新增：「拔河猫」8 方向姿态 / 方向角平滑 / 节拍循环 / 过渡 / 汗滴 / 小音效
 │     └─ shim.js                    2,058  新增：把 window.catAPI 映射到 chrome.webview 消息（多了 onTug）
 ├─ src\                         源码（C# 5 语法，.NET Framework 4.8 自带 csc 直接编译）
 │  ├─ Program.cs                    入口：单实例 Mutex、WebView2 背景色环境变量、异常兜底恢复光标
@@ -83,7 +84,8 @@ CatCursorLite\
    ├─ capture.ps1               在测试背板上拍干净的演示截图到 tests\out\demo-*.png
    ├─ Backdrop.cs               capture.ps1 用的测试背板窗口（仅测试用，不属于应用）
    ├─ ResizeTarget.cs           tug-e2e.ps1 用的普通可缩放测试窗口（仅测试用）
-   ├─ tug-e2e.ps1               拔河猫端到端测试：真实窗口 + 虚拟指针拖动钩子 CC_TEST_TUG_DRAG，全程走真实宿主链路，截图 5 张
+   ├─ tug-e2e.ps1               拔河猫端到端测试：真实窗口 + 虚拟指针拖动钩子 CC_TEST_TUG_DRAG，全程走真实宿主链路，截图 5 张；支持任意起点/方向（-StartX -StartY -Dx -Dy -Name）
+   ├─ tug-frames.ps1            拖动过程连拍（每 70ms 一张）+ 联系表 tests\out\frames-*.png，用来看过渡/旋转是否连贯
    ├─ tug-probe.ps1             缩放热区命中链诊断（overlay 在线时验证 WindowFromPoint/WM_NCHITTEST）+ ProbeDump.cs
    ├─ check-hit.ps1             点击穿透检查（WindowFromPoint + 窗口样式枚举）
    ├─ cdp-eval.ps1              通过 DevTools 协议在 overlay 页面里执行 JS（音效诊断用）
@@ -121,9 +123,10 @@ Expand-Archive _sdk\wv2.zip -DestinationPath _sdk\pkg -Force
 5. **音效（曾经没声音）**：WebView2 默认沿用 Chromium 自动播放策略，页面没有用户手势时 `AudioContext` 一直是 `suspended`；而 overlay 是点击穿透窗口，永远不可能收到页面点击，所以 `sound.js` 的 `ac.resume()` 一直被拒 → 静音。修复：`OverlayForm.BrowserArgs` 加上 `--autoplay-policy=no-user-gesture-required`（与 Electron 版的启动参数一致）。复测：页面里新建 `AudioContext` 与 `Sound.meow(1)` 创建的 context 状态由 `suspended` 变 `running`，`currentTime` 正常走动。
 6. **「拔河猫」实装**（对照 `design\拖动窗口大小-动作设计稿.md`）：
    - 判定（`src\ResizeProbe.cs`）：左键按下时 `WindowFromPoint → GetAncestor(GA_ROOT) → SendMessageTimeout(WM_NCHITTEST, 30ms)`，返回值落在 10..17（HTLEFT…HTBOTTOMRIGHT）才算缩放热区；HTCLIENT/HTCAPTION/滚动条等一律不算；只有消息被拦/超时才退回几何判断（`WS_THICKFRAME` 且非最大化，按 `DWMWA_EXTENDED_FRAME_BOUNDS` 可见边框内外各 8px×DPI，角 12px）。overlay 是点击穿透窗口，`WindowFromPoint` 会直接穿过它（`tests\tug-probe.ps1` 实测）。
-   - 宿主状态机（`src\TrayContext.cs`）：命中热区 → `pending`（先不发 press，避免按住边框就先挥爪）→ 16ms 轮询里位移 >8px → `active`（记录拖动起点、方向 = dx 符号、`e = min(1, 距离/190)`、速度 px/s ÷ 2400 做 τ=140ms 的 EMA）→ 有变化才发 `cc:tug update`；`LButtonUp`（`MouseHook` 新增 `ButtonUp` 事件）/ 窗口销毁·最小化·隐藏 / 暂停 / 关开关 → `end`。拖动中指针跨屏时给旧屏发 `end`、新屏发 `start` 交接。pending 期间原地松手（没拖出 8px）补发一次普通 press + 双击喵叫判定，所以原来点边框的单击行为不变。
-   - 消息：`OverlayForm.SendTug` → `{"ch":"cc:tug","data":{"phase":"start|update|end","dir":±1,"e":0..1,"speed":0..1}}` → `shim.js` 的 `catAPI.onTug`。
-   - 页面（`web\tug.js`，`%APPDATA%` 状态不动 `cat_lib.js`）：`k = (0.25+0.75·e)·(0.55+0.45·b)`，`b` 是拍内 `0.5−0.5cos(2π·beat)`；拍长 `0.62s→0.44s` 随速度插值；`k` 目标再经 35ms EMA 平滑；猛拉拍（beat 越过 0.5）触发 `fx.impactR=1` 和汗滴；姿态由与设计稿一致的公式生成后 `CatPose.lerp` 到 controller 姿态上（入 0.15s / 出 0.18s 缓动），锚点按 `pinX = px − dir·(50+21k)·scale`、`pinY = py + 19·scale` 从 controller 位置滑到「嘴贴指针」；拖动中 `onPress/onScroll/onMeow` 被忽略；音效：开始「嗯—」低吼（锯齿波 165→120Hz + 17Hz 颤音 + 520Hz 低通），松手「嘣」（正弦 420→110Hz 下滑），跟随音效开关。
+   - 宿主状态机（`src\TrayContext.cs`）：命中热区 → `pending`（先不发 press，避免按住边框就先挥爪）→ 16ms 轮询里位移 >8px → `active`（记录拖动起点；**方向 = 起点→当前点的位移向量** `atan2(dy,dx)` 量化到 8 个扇区 `0→ 1↘ 2↓ 3↙ 4← 5↖ 6↑ 7↗`，切扇区带迟滞：位移 ≥14px 且方向进入新扇区中心 ±18°（0.32rad）才切，避免边界抖动；`e = min(1, 距离/190)`；速度 px/s ÷ 2400 做 τ=140ms 的 EMA）→ 有变化才发 `cc:tug update`；`LButtonUp`（`MouseHook` 新增 `ButtonUp` 事件）/ 窗口销毁·最小化·隐藏 / 暂停 / 关开关 → `end`。拖动中指针跨屏时给旧屏发 `end`、新屏发 `start` 交接。pending 期间原地松手（没拖出 8px）补发一次普通 press + 双击喵叫判定，所以原来点边框的单击行为不变。
+   - 消息：`OverlayForm.SendTug` → `{"ch":"cc:tug","data":{"phase":"start|update|end","sector":0..7,"e":0..1,"speed":0..1}}` → `shim.js` 的 `catAPI.onTug`（`tug.js` 仍兼容旧 `dir:±1` 消息）。
+   - 页面方向处理（`web\tug.js` + `web\overlay.js`，`cat_lib.js` 不动）：姿态永远只画「侧视面朝本地 +x」的同一套拔河姿态（`root.yaw=1.57`，猫身在 `-x`、鼻尖在原点），由 `overlay.js` 以指针为原点 `translate(px,py); rotate(rot)` 整体旋转：`rot = wrap(拖动方向角 + π)`，于是 **猫永远站在拖动方向那一侧、面朝指针咬着边框**（左拖：猫在左、面朝右；右拖：猫在右、面朝左；上/下/斜向同理）。进入/退出时旋转角乘 `fade`（从「不旋转 + controller 姿态/位置」连续过渡到拔河坐标系），方向切换用最短弧 EMA（τ=70ms）。
+   - 页面手感（`web\tug.js`）：`k = (0.30+0.70·e)·(0.66+0.34·b)`，`b` 是拍内 `0.5−0.5cos(2π·beat)`（比首版更「随距离」、节拍脉动更柔）；拍长 `0.62s→0.44s` 随速度插值；`e` τ=80ms、`k` τ=55ms、`speed` τ=120ms 平滑；fade 入 0.16s / 出 0.20s（smoothstep）；猛拉拍（beat 越过 0.5）触发 `fx.impactR=1` 和汗滴；地面投影随 `|cos(方向角)|` 减弱（垂直拖动时不出现竖向假投影）；拖动中 `onPress/onScroll/onMeow` 被忽略，controller 的 `state`/`hit` 音效也被静音，只留拔河音效：开始「嗯—」低吼（锯齿波 165→120Hz + 17Hz 颤音 + 520Hz 低通），松手「嘣」（正弦 420→110Hz 下滑），跟随音效开关。
 
 ## 已验证（本机，Windows 11 + 双屏 100% / 175%）
 
@@ -138,8 +141,9 @@ Expand-Archive _sdk\wv2.zip -DestinationPath _sdk\pkg -Force
 | Colour=orange + Size=Large(1.25) | ✓ 截图见 demo-04 |
 | 默认设置（Hide system pointer=true） | ✓ 日志 `hidden 14`，退出 `cursor restored ok=True`，系统光标恢复 |
 | 缩放热区命中（overlay 在线 + 普通可缩放窗口） | ✓ `tug-probe.ps1`：右边框→HTRIGHT(11)、左边框→HTLEFT(10)、右上角→HTTOPRIGHT(14)、窗口内部→HTCLIENT(1)，`WindowFromPoint` 穿过 overlay 命中目标窗口 |
-| 拔河猫端到端（虚拟指针走真实宿主链路） | ✓ `tug-e2e.ps1`：`tug pending ht=11 hwnd=… at 3659,760` → 60ms 后拖出 8px `tug start dir=1 … overlay=DISPLAY2` → overlay `[tug] start dir=1 e=0.00` → 拖满 190px 松手 `tug end (mouse up) e=1.00` → `[tug] end`；截图 `tests\out\tug-e2e-*.png`（待机/拉长/保持/回弹/恢复） |
-| 拔河猫合成序列（覆盖拉满拍、用力线、汗滴、松手淡出） | ✓ `run-smoke.ps1 -TugMs 2200`：`[tug] start dir=1 e=0.15` → updates e=0.45/0.75/1.0 → `[tug] end`，截图 `tests\out\tug-syn-01.png` 可见拉长姿态 + 用力线 + 两颗汗滴 |
+| 拔河猫端到端（虚拟指针走真实宿主链路，8 方向） | ✓ `tug-e2e.ps1` 多方向实测：右边框右拖 `sector=0→`、下边框下拖 `sector=2↓`、左下角 ↙ 拖 `sector=3↙`、左边框左拖 `sector=4←`、上边框上拖 `sector=6↑`、右上角 ↗ 拖 `sector=7↗`；日志 `tug pending ht=… hwnd=…` → `tug start sector=N<符号> … overlay=DISPLAY2` → overlay `[tug] start sector=N e=0.00` → 拖满松手 `tug end (mouse up) e=… sector=N<符号>` → `[tug] end`；截图 `tests\out\tug-e2e-*.png`（含 left 可看到「左拖时猫在指针左边、面朝右咬住边框、身体向左拉长」，down/up/ur/dl 对应方向同样成立） |
+| 拔河猫连拍（过渡/旋转连贯性） | ✓ `tug-frames.ps1`：`frames-left.png`（左拖 31 帧：坐 → 趴低过渡 → 拉长 → 回弹）与 `frames-ur.png`（↗ 斜向 31 帧：旋转角淡入 → 45° 拉长 → 松手转回原位），帧间无跳变/翻面 |
+| 拔河猫合成序列（覆盖拉满拍、用力线、汗滴、松手淡出） | ✓ `run-smoke.ps1 -TugMs 2200` + `CC_TEST_TUG_SECTOR=5`：`[tug] start sector=5 e=0.15` → updates e=0.45/0.75/1.0 → `[tug] end`，无 JS 报错；普通 press/双击/滚轮冒烟回归通过 |
 | 托盘菜单项点击 / 开机自启写注册表 | 代码与 Electron 版一致，未做 UI 自动化逐项点击验证（本次新增「拖动窗口时使劲」项已出现在 `menu:` 日志里） |
 | 拔河猫音效（「嗯—」+「嘣」） | 与既有音效同一套 WebAudio 通道（autoplay 限制已解除），未做录音级验证 |
 
@@ -154,14 +158,20 @@ Expand-Archive _sdk\wv2.zip -DestinationPath _sdk\pkg -Force
 .\tests\run-smoke.ps1 -Pointer "3380,950" -TugMs 2200 -ShotAtMs 2930 -ShotOut "tests\out\tug-syn.png" -QuitMs 4300   # 合成拔河序列
 .\tests\check-hit.ps1                                                                   # 点击穿透检查
 .\tests\tug-probe.ps1                                                                   # 缩放热区命中链诊断（真实窗口 + overlay 在线）
-.\tests\tug-e2e.ps1                                                                     # 拔河猫端到端（虚拟指针拖动，真实宿主链路，截图 5 张）
+.\tests\tug-e2e.ps1                                                                     # 拔河猫端到端（默认：右边框向右拖 190px）
+.\tests\tug-e2e.ps1 -StartX 2901 -StartY 760 -Dx -190 -Dy 0 -Name left                  # 左拖（猫应在指针左边）
+.\tests\tug-e2e.ps1 -StartX 3280 -StartY 1019 -Dx 0 -Dy 170 -Name down                  # 下拖
+.\tests\tug-e2e.ps1 -StartX 3280 -StartY 501 -Dx 0 -Dy -150 -Name up                    # 上拖
+.\tests\tug-e2e.ps1 -StartX 3659 -StartY 501 -Dx 140 -Dy -140 -Name ur                  # 右上角 ↗
+.\tests\tug-e2e.ps1 -StartX 2901 -StartY 1019 -Dx -140 -Dy 140 -Name dl                 # 左下角 ↙
+.\tests\tug-frames.ps1 -StartX 2901 -StartY 760 -Dx -190 -Dy 0 -HoldMs 100 -Name left   # 连拍联系表 frames-left.png
 .\tests\capture.ps1                                                                     # 拍 5 张干净演示图
 # 音效诊断：带远程调试端口启动后，用 CDP 在页面里查 AudioContext 状态
 $env:CC_TEST_INSTANCE='probe'; $env:CC_TEST_WEBVIEW_ARGS='--remote-debugging-port=9333'
 .\tests\cdp-eval.ps1 -Expr "new AudioContext().state"     # 期望 running
 ```
 
-测试脚本会临时把设置里的 `hideCursor` 改为 `false`（不碰真实光标），结束后还原原来的 `settings.json`。带 `CC_DEBUG` 时日志会打印一行 `menu: 暂停猫猫() | 毛色(黑猫*,橘色虎斑猫) …` 列出托盘菜单全部文字与勾选状态；设置环境变量 `CC_TEST_INSTANCE=xxx` 可绕过单实例互斥锁，在已运行一个实例的情况下再起一个测试实例。拔河相关测试钩子：`CC_TEST_TUG_MS`（合成消息序列，见上）、`CC_TEST_TUG_DRAG="x,y,dx,steps,stepMs,holdMs"`（虚拟指针走完整宿主链路，触发时间取 `CC_TEST_TUG_MS`）——都不注入真实鼠标事件，不会干扰正在使用电脑的人。
+测试脚本会临时把设置里的 `hideCursor` 改为 `false`（不碰真实光标），结束后还原原来的 `settings.json`。带 `CC_DEBUG` 时日志会打印一行 `menu: 暂停猫猫() | 毛色(黑猫*,橘色虎斑猫) …` 列出托盘菜单全部文字与勾选状态；设置环境变量 `CC_TEST_INSTANCE=xxx` 可绕过单实例互斥锁，在已运行一个实例的情况下再起一个测试实例。拔河相关测试钩子：`CC_TEST_TUG_MS`（合成消息序列，见上；`CC_TEST_TUG_SECTOR=0..7` 选方向）、`CC_TEST_TUG_DRAG="x,y,dx,steps,stepMs,holdMs[,dy]"`（虚拟指针走完整宿主链路，触发时间取 `CC_TEST_TUG_MS`）——都不注入真实鼠标事件，不会干扰正在使用电脑的人。
 
 ## 已知限制
 

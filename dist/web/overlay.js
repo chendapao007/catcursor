@@ -26,6 +26,10 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
 
+  function tugting() {
+    return !!(window.CatTug && window.CatTug.active);
+  }
+
   function ensureController() {
     if (ctrl) return;
     try {
@@ -40,14 +44,17 @@
     if (window.CatRig.COATS[cfg.coat]) window.CatRig.coat = cfg.coat;
 
     ctrl.on('state', (e) => {
-      try { window.Sound.onState(e.state, e.prev); } catch (err) { /* ignore */ }
+      // 拔河动作期间状态机还在后台跑，但它状态变化的音效不要掺进来
+      if (!tugting()) {
+        try { window.Sound.onState(e.state, e.prev); } catch (err) { /* ignore */ }
+      }
       console.log('[state] ' + e.state + ' <- ' + e.prev);
     });
     ctrl.on('meow', (e) => {
       if (cfg.sound) window.Sound.meow(e && e.loud);
     });
     ctrl.on('hit', () => {
-      if (cfg.sound) window.Sound.swat();
+      if (!tugting() && cfg.sound) window.Sound.swat();
     });
   }
 
@@ -79,6 +86,51 @@
     ctx.fill();
   }
 
+  // 「拔河猫」绘制（8 方向）：
+  //   局部坐标系：原点 = 指针，+x 轴指向「猫 → 指针」。
+  //   猫整体站在拖动方向那一侧（向左拖 → 猫在指针左边，向右拖 → 右边，以此类推），
+  //   面朝指针/边框、嘴咬住指针位置使劲，身体朝拖动方向拉长。
+  //   拖动方向角 st.ang（屏幕坐标，0=→，顺时针每 45° 一档）只决定局部坐标系怎么转：
+  //   rot = wrap(ang + π)，因为局部 +x 与拖动方向相反。
+  //   过渡：fade 0→1 时旋转角 rot*fade 慢慢拧到位，姿态 CatPose.lerp(controller, 拔河, fade)，
+  //   位置从 controller 当前位置线性过渡到局部锚点，到位后完全按拔河姿态画。
+  function drawTug(view, tugInfo) {
+    const tug = window.CatTug;
+    const st = tug.state;
+    const fade = tugInfo.fade;
+    const sc = view.scale || curScale;
+    // 地面投影：水平拖动（ang 0/π）最完整，垂直方向随 |cos| 减弱
+    const shadowK = Math.abs(Math.cos(st.ang));
+    const pullPose = tug.buildPose(st.k, st.t, st.impact, shadowK);
+
+    const rot = window.CatPose.wrap(st.ang + Math.PI);
+    const rotFade = rot * fade;
+    const c = Math.cos(rotFade), s = Math.sin(rotFade);
+
+    // 拔河锚点（最终局部坐标）：猫身在 -x 侧，嘴/鼻尖贴指针
+    const ax = -(50 + 21 * st.k) * sc;
+    const ay = 19 * sc;
+    // 目标锚点的世界向量（相对指针），乘以最终旋转
+    const cr = Math.cos(rot), sr = Math.sin(rot);
+    const tx = ax * cr - ay * sr;
+    const ty = ax * sr + ay * cr;
+    // controller 当前锚点的世界向量
+    const wx = view.x - px, wy = view.y - py;
+    // 按 fade 混合，再转回「当前旋转帧」的局部坐标
+    const bx = wx + (tx - wx) * fade;
+    const by = wy + (ty - wy) * fade;
+    const lx = bx * c + by * s;
+    const ly = -bx * s + by * c;
+
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.rotate(rotFade);
+    const pose = fade >= 0.999 ? pullPose : window.CatPose.lerp(view.pose, pullPose, fade);
+    window.CatRig.draw(ctx, pose, { x: lx, y: ly, scale: sc });
+    if (tugInfo.sweat > 0) tug.drawSweat(ctx, sc, tugInfo.sweat);
+    ctx.restore();
+  }
+
   function frame(now) {
     requestAnimationFrame(frame);
     const dt = Math.min(0.05, Math.max(0.001, (now - lastFrame) / 1000 || 0.016));
@@ -98,23 +150,14 @@
     let tugInfo = null;
     if (tug) {
       tugInfo = tug.update(dt);
-      if (tugInfo) {
-        const st = tug.state;
-        const pullPose = tug.buildPose(st.k, st.dir, st.t, st.impact);
-        view.pose = window.CatPose.lerp(view.pose, pullPose, tugInfo.fade);
-        const sc = view.scale || curScale;
-        const pinX = px - st.dir * (50 + 21 * st.k) * sc;
-        const pinY = py + 19 * sc;
-        view.x = view.x + (pinX - view.x) * tugInfo.fade;
-        view.y = view.y + (pinY - view.y) * tugInfo.fade;
-      }
     }
 
     ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
     drawDot(px, py);
-    window.CatRig.draw(ctx, view.pose, { x: view.x, y: view.y, scale: view.scale });
-    if (tugInfo && tugInfo.sweat > 0 && tug) {
-      tug.drawSweat(ctx, px, py, view.scale, tug.state.dir, tugInfo.sweat);
+    if (tugInfo && tug) {
+      drawTug(view, tugInfo);
+    } else {
+      window.CatRig.draw(ctx, view.pose, { x: view.x, y: view.y, scale: view.scale });
     }
   }
 

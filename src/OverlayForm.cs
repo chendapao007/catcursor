@@ -233,10 +233,10 @@ namespace CatCursorLite
             Post("{\"ch\":\"cc:meow\",\"data\":{\"loud\":" + loud + "}}");
         }
 
-        // 「拔河猫」：拖动窗口改大小（phase = start / update / end）
-        public void SendTug(string phase, int dir, double e, double speed)
+        // 「拔河猫」：拖动窗口改大小（phase = start / update / end；sector = 8 方向扇区 0..7：0→ 1↘ 2↓ 3↙ 4← 5↖ 6↑ 7↗）
+        public void SendTug(string phase, int sector, double e, double speed)
         {
-            Post("{\"ch\":\"cc:tug\",\"data\":{\"phase\":\"" + phase + "\",\"dir\":" + dir +
+            Post("{\"ch\":\"cc:tug\",\"data\":{\"phase\":\"" + phase + "\",\"sector\":" + sector +
                  ",\"e\":" + F(e) + ",\"speed\":" + F(speed) + "}}");
         }
 

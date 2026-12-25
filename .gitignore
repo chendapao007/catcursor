@@ -3,4 +3,6 @@ _sdk/wv2.zip
 tests/*.log
 tests/out/*.exe
 tests/out/tug-*.png
+tests/out/frames-*.png
+tests/out/frames-*/
 *.tmp
