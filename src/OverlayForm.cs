@@ -1,5 +1,4 @@
-// Cat cursor Lite - one transparent, click-through overlay window per display,
-// hosting the original cat_lib.js animation engine inside WebView2 (composition mode).
+// Only the cat sprite is visible. The browser has a separate, hidden parent.
 using System;
 using System.Drawing;
 using System.Globalization;
@@ -14,6 +13,7 @@ namespace CatCursorLite
         public static string WebDir;
         public static string UserDataFolder;
         public static bool DebugMode;
+        public Action<OverlayForm, int, int> BallPosition;
 
         const string BrowserArgs =
             "--disable-background-timer-throttling --disable-renderer-backgrounding " +
@@ -40,10 +40,14 @@ namespace CatCursorLite
         Action<OverlayForm> onPageReady;
         Action<OverlayForm> onFailed;
 
-        DComp.Device dcomp;
-        CoreWebView2CompositionController controller;
+        Form renderer;
+        CoreWebView2Controller controller;
+        CoreWebView2SharedBuffer buffer;
+        SpriteSurface surface;
+        bool active, pending, failed;
+        int generation;
         CoreWebView2 core;
-        bool shown;
+        public bool ShownOnScreen { get; private set; }
         bool closed;
 
         public OverlayForm(Rectangle bounds, string displayId, Action<string> log, Action<OverlayForm> onReady, Action<OverlayForm> onPageReady, Action<OverlayForm> onFailed)
@@ -64,7 +68,7 @@ namespace CatCursorLite
             MaximizeBox = false;
             ControlBox = false;
             Text = "猫猫指针透明层";
-            Bounds = bounds;
+            Bounds = new Rectangle(bounds.Location, new Size(1, 1));
         }
 
         protected override CreateParams CreateParams
@@ -72,19 +76,27 @@ namespace CatCursorLite
             get
             {
                 CreateParams cp = base.CreateParams;
-                // layered + transparent = click-through; nor redirection bitmap = DWM composites the
-                // DirectComposition visual tree (per-pixel alpha) straight onto the desktop.
+                cp.Style |= 0x08000000; // WS_DISABLED: the host is display-only.
                 cp.ExStyle |= Native.WS_EX_TRANSPARENT | Native.WS_EX_LAYERED | Native.WS_EX_NOACTIVATE |
-                              Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOREDIRECTIONBITMAP;
+                              Native.WS_EX_TOOLWINDOW;
                 return cp;
             }
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }
 
+        protected override void WndProc(ref Message m)
+        {
+            // Layered + transparent handles cross-process clicks. These are
+            // fallbacks for direct hit tests and activation requests.
+            if (m.Msg == Native.WM_NCHITTEST) { m.Result = new IntPtr(-1); return; } // HTTRANSPARENT
+            if (m.Msg == 0x0021) { m.Result = new IntPtr(3); return; } // WM_MOUSEACTIVATE / MA_NOACTIVATE
+            base.WndProc(ref m);
+        }
+
         protected override void OnPaintBackground(PaintEventArgs e)
         {
-            // Content comes from the WebView2 composition visual; never paint with GDI.
+            // Only UpdateLayeredWindow presents completed frames.
         }
 
         void Log(string s)
@@ -94,22 +106,23 @@ namespace CatCursorLite
 
         public void ShowOverlay()
         {
-            if (closed || IsDisposed) return;
-            IntPtr h = Handle;
-            try
-            {
-                Native.SetWindowPos(h, Native.HWND_TOPMOST, BoundsPhysical.X, BoundsPhysical.Y, BoundsPhysical.Width, BoundsPhysical.Height,
-                    Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER | Native.SWP_SHOWWINDOW);
-                shown = true;
-            }
-            catch (Exception ex) { Log("show error " + ex.Message); }
+            if (closed || IsDisposed || !PageReady) return;
+            active = true;
+        }
+
+        public void RequestFrame()
+        {
+            if (!active || pending || !PageReady || closed) return;
+            pending = true;
+            Post("{\"ch\":\"cc:frame\",\"data\":" + generation + "}");
         }
 
         public void HideOverlay()
         {
-            if (closed || IsDisposed) return;
-            try { Native.ShowWindow(Handle, Native.SW_HIDE); } catch { }
-            shown = false;
+            active = pending = false;
+            generation++;
+            if (IsHandleCreated) Native.ShowWindow(Handle, Native.SW_HIDE);
+            ShownOnScreen = false;
         }
 
         public void BeginInit()
@@ -124,27 +137,22 @@ namespace CatCursorLite
                 IntPtr h = Handle;
                 uint dpi = Native.GetDpiForWindow(h);
                 DpiScale = dpi > 0 ? dpi / 96f : 1f;
-                dcomp = DComp.Create(h);
-                Log("dcomp ok dpi=" + dpi + " exstyle=0x" + Native.GetWindowLong(h, Native.GWL_EXSTYLE).ToString("X8"));
+                renderer = new Form { ShowInTaskbar = false, FormBorderStyle = FormBorderStyle.None,
+                    StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(BoundsPhysical.Location, new Size(1, 1)) };
 
                 CoreWebView2EnvironmentOptions opts = new CoreWebView2EnvironmentOptions(BrowserArgs + ExtraBrowserArgs());
                 CoreWebView2Environment env = await CoreWebView2Environment.CreateAsync(null, UserDataFolder, opts);
                 if (closed) return;
 
-                CoreWebView2CompositionController c = await env.CreateCoreWebView2CompositionControllerAsync(h);
+                int side = (int)Math.Ceiling(320 * Math.Min(DpiScale, 2f));
+                surface = new SpriteSurface(side);
+                buffer = env.CreateSharedBuffer((ulong)surface.Bytes);
+                CoreWebView2Controller c = await env.CreateCoreWebView2ControllerAsync(renderer.Handle);
                 if (closed) { try { c.Close(); } catch { } return; }
                 controller = c;
 
-                controller.DefaultBackgroundColor = Color.FromArgb(0, 0, 0, 0);
-                controller.RasterizationScale = DpiScale;
-                // Observed semantics: controller.Bounds takes physical pixels of the host window;
-                // the page viewport in CSS px = Bounds / RasterizationScale (devicePixelRatio = RasterizationScale).
-                controller.Bounds = new Rectangle(0, 0, Math.Max(1, BoundsPhysical.Width), Math.Max(1, BoundsPhysical.Height));
-                int cw = Math.Max(1, (int)Math.Round(BoundsPhysical.Width / DpiScale));
-                int ch = Math.Max(1, (int)Math.Round(BoundsPhysical.Height / DpiScale));
-                controller.RootVisualTarget = dcomp.visualObject;
-                controller.IsVisible = true;
-                dcomp.Commit();
+                controller.IsVisible = false;
+                controller.Bounds = new Rectangle(0, 0, side, side);
 
                 core = controller.CoreWebView2;
                 CoreWebView2Settings st = core.Settings;
@@ -168,33 +176,87 @@ namespace CatCursorLite
 
                 core.Navigate(new Uri(Path.Combine(WebDir, "overlay.html")).AbsoluteUri);
                 Ready = true;
-                Log("overlay ready css=" + cw + "x" + ch + " scale=" + DpiScale + " bounds=" + BoundsPhysical);
+                Log("sprite ready side=" + side + " scale=" + DpiScale + " bounds=" + BoundsPhysical);
                 if (onReady != null) onReady(this);
             }
             catch (Exception ex)
             {
                 Log("INIT ERROR " + ex.ToString());
+                Fail();
             }
         }
 
         void OnNavCompleted(object sender, CoreWebView2NavigationCompletedEventArgs e)
         {
             Log("nav completed success=" + e.IsSuccess);
-            if (!e.IsSuccess || closed) return;
-            PageReady = true;
-            if (onPageReady != null) onPageReady(this);
+            if (closed) return;
+            if (!e.IsSuccess) { Fail(); return; }
+            string meta = "{\"side\":" + surface.Side + ",\"dpi\":" + F(DpiScale) +
+                ",\"width\":" + BoundsPhysical.Width + ",\"height\":" + BoundsPhysical.Height + "}";
+            try { core.PostSharedBufferToScript(buffer, CoreWebView2SharedBufferAccess.ReadWrite, meta); }
+            catch (Exception ex) { Log("shared buffer error " + ex.Message); Fail(); }
         }
 
         void OnProcessFailed(object sender, CoreWebView2ProcessFailedEventArgs e)
         {
+            if (closed) return;
             Log("process failed " + e.ProcessFailedKind + " reason=" + e.Reason);
+            // GPU/utility processes recover independently. Rebuilding every screen
+            // for these events would tear down otherwise healthy animations.
+            if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited ||
+                e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited) Fail();
+        }
+
+        void Fail()
+        {
+            if (closed || failed) return;
+            failed = true;
+            PageReady = false;
+            HideOverlay();
             if (onFailed != null) onFailed(this);
         }
 
         void OnWebMessage(object sender, CoreWebView2WebMessageReceivedEventArgs e)
         {
-            if (!DebugMode) return;
-            try { Log("web: " + e.WebMessageAsJson); } catch { }
+            if (closed || failed) return;
+            string json = e.WebMessageAsJson;
+            if (json == "\"sprite-ready\"")
+            {
+                PageReady = true;
+                if (onPageReady != null) onPageReady(this);
+                return;
+            }
+            if (!json.StartsWith("\"frame:", StringComparison.Ordinal))
+            {
+                if (DebugMode) Log("web: " + json);
+                return;
+            }
+            string[] parts = json.Trim('"').Split(':');
+            int id, x, y;
+            if (parts.Length < 2 || !int.TryParse(parts[1], out id) || id != generation || !pending) return;
+            pending = false;
+            if (!active || (parts.Length != 4 && parts.Length != 6) ||
+                !int.TryParse(parts[2], out x) || !int.TryParse(parts[3], out y)) return;
+            if (x <= -surface.Side || y <= -surface.Side || x >= BoundsPhysical.Width || y >= BoundsPhysical.Height) return;
+            if (!surface.Present(Handle, buffer.Buffer, BoundsPhysical, x, y))
+            {
+                Log("UpdateLayeredWindow failed " + System.Runtime.InteropServices.Marshal.GetLastWin32Error());
+                return;
+            }
+            OnPresented();
+            int bx, by;
+            if (parts.Length == 6 && BallPosition != null && int.TryParse(parts[4], out bx) &&
+                int.TryParse(parts[5], out by)) BallPosition(this, bx, by);
+        }
+
+        protected virtual void OnPresented()
+        {
+            if (!ShownOnScreen)
+            {
+                ShownOnScreen = Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
+                    Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
+                Log("first sprite shown=" + ShownOnScreen);
+            }
         }
 
         static string F(double v)
@@ -208,9 +270,11 @@ namespace CatCursorLite
             try { core.PostWebMessageAsJson(json); } catch { }
         }
 
-        public void SendPointer(double x, double y)
+        public void SendPointer(double x, double y, bool held = false, bool interrupt = false)
         {
-            Post("{\"ch\":\"cc:pointer\",\"data\":{\"x\":" + F(x) + ",\"y\":" + F(y) + "}}");
+            Post("{\"ch\":\"cc:pointer\",\"data\":{\"x\":" + F(x) + ",\"y\":" + F(y) +
+                 ",\"held\":" + (held ? "true" : "false") +
+                 ",\"interrupt\":" + (interrupt ? "true" : "false") + "}}");
         }
 
         public void SendLeave()
@@ -240,23 +304,25 @@ namespace CatCursorLite
                  ",\"e\":" + F(e) + ",\"speed\":" + F(speed) + "}}");
         }
 
-        public void SendConfig(bool paused, string coat, double scale, bool sound)
+        public void SendConfig(bool paused, string coat, double scale, bool sound, string mood = "auto")
         {
             Post("{\"ch\":\"cc:config\",\"data\":{\"paused\":" + (paused ? "true" : "false") +
                  ",\"coat\":\"" + coat + "\",\"scale\":" + F(scale) +
-                 ",\"sound\":" + (sound ? "true" : "false") + "}}");
+                 ",\"mood\":\"" + mood + "\",\"sound\":" + (sound ? "true" : "false") + "}}");
         }
 
         public void CloseOverlay()
         {
             if (closed) return;
+            if (IsHandleCreated) HideOverlay();
             closed = true;
             Ready = false;
             PageReady = false;
             try { if (controller != null) controller.Close(); } catch { }
             controller = null;
-            try { if (dcomp != null) dcomp.Dispose(); } catch { }
-            dcomp = null;
+            if (renderer != null) renderer.Dispose();
+            if (buffer != null) buffer.Dispose();
+            if (surface != null) surface.Dispose();
             try { Close(); } catch { }
             try { Dispose(); } catch { }
         }

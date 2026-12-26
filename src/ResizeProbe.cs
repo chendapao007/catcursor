@@ -5,6 +5,7 @@
 // geometric test against the visible frame bounds (WS_THICKFRAME only, never when maximized).
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace CatCursorLite
 {
@@ -16,6 +17,15 @@ namespace CatCursorLite
 
     static class ResizeProbe
     {
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern int GetClassName(IntPtr hwnd, StringBuilder name, int count);
+
+        internal static bool IsShellSurface(string name)
+        {
+            return name == "Progman" || name == "WorkerW" || name == "Shell_TrayWnd" ||
+                   name == "Shell_SecondaryTrayWnd" || name == "SHELLDLL_DefView";
+        }
+
         // WM_NCHITTEST resize codes
         public const int HTLEFT = 10, HTRIGHT = 11, HTTOP = 12, HTTOPLEFT = 13,
                          HTTOPRIGHT = 14, HTBOTTOM = 15, HTBOTTOMLEFT = 16, HTBOTTOMRIGHT = 17;
@@ -30,6 +40,9 @@ namespace CatCursorLite
                 if (hwnd == IntPtr.Zero) return null;
                 IntPtr root = Native.GetAncestor(hwnd, Native.GA_ROOT);
                 if (root == IntPtr.Zero) root = hwnd;
+                // Desktop icons and taskbars never start a window resize.
+                StringBuilder name = new StringBuilder(256);
+                if (GetClassName(root, name, name.Capacity) == 0 || IsShellSurface(name.ToString())) return null;
 
                 // 1) authoritative: ask the top-level window what this point means.
                 //    (Only on mouse-down, so the 30 ms budget never sits on the per-move path.)

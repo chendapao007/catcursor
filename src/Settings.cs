@@ -1,6 +1,7 @@
 // Cat cursor Lite - settings persisted in the same file the Electron build uses:
 // %APPDATA%\Cat cursor\settings.json
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
@@ -10,8 +11,39 @@ namespace CatCursorLite
 {
     class Settings
     {
+        // Keep the original saved coat keys and tray order.
+        internal static readonly KeyValuePair<string,string>[] Coats = {
+            new KeyValuePair<string,string>("black", "黑猫"),
+            new KeyValuePair<string,string>("orange", "橘色虎斑猫"),
+            new KeyValuePair<string,string>("british", "英短蓝猫"),
+            new KeyValuePair<string,string>("siamese", "暹罗猫"),
+            new KeyValuePair<string,string>("ragdoll", "布偶猫"),
+            new KeyValuePair<string,string>("silver", "美短银虎斑"),
+            new KeyValuePair<string,string>("calico", "三花猫"),
+            new KeyValuePair<string,string>("tuxedo", "奶牛猫")
+        };
+
+        internal static string ValidCoat(string key)
+        {
+            return Array.Exists(Coats, item => item.Key == key) ? key : "black";
+        }
+
         public bool paused = false;
         public string coat = "black";
+        // "auto" or energy, curiosity, excitement, affection and sleepiness (0..100).
+        public string mood = "auto";
+        internal static string ValidMood(string value)
+        {
+            string[] levels = (value ?? "").Split(',');
+            if (levels.Length != 5) return "auto";
+            foreach (string level in levels)
+            {
+                int n;
+                if (!int.TryParse(level, NumberStyles.None, CultureInfo.InvariantCulture, out n)
+                    || n > 100 || level != n.ToString(CultureInfo.InvariantCulture)) return "auto";
+            }
+            return value;
+        }
         public double scale = 0.95;
         public bool sound = true;
         public bool hideCursor = true;
@@ -54,6 +86,7 @@ namespace CatCursorLite
                     string raw = File.ReadAllText(FilePath, Encoding.UTF8);
                     s.paused = ReadBool(raw, "paused", s.paused);
                     s.coat = ReadString(raw, "coat", s.coat);
+                    s.mood = ValidMood(ReadString(raw, "mood", s.mood));
                     s.sound = ReadBool(raw, "sound", s.sound);
                     s.hideCursor = ReadBool(raw, "hideCursor", s.hideCursor);
                     s.autoStart = ReadBool(raw, "autoStart", s.autoStart);
@@ -68,7 +101,7 @@ namespace CatCursorLite
             }
             catch { /* broken settings file -> defaults */ }
 
-            if (s.coat != "black" && s.coat != "orange") s.coat = "black";
+            s.coat = ValidCoat(s.coat);
             if (double.IsNaN(s.scale) || s.scale < 0.5 || s.scale > 2) s.scale = 0.95;
 
             // The registry is the source of truth for auto start, same as the Electron build.
@@ -85,6 +118,7 @@ namespace CatCursorLite
                 sb.Append("{\n");
                 sb.Append("  \"paused\": ").Append(paused ? "true" : "false").Append(",\n");
                 sb.Append("  \"coat\": \"").Append(coat).Append("\",\n");
+                sb.Append("  \"mood\": \"").Append(mood).Append("\",\n");
                 sb.Append("  \"scale\": ").Append(scale.ToString("0.###", CultureInfo.InvariantCulture)).Append(",\n");
                 sb.Append("  \"sound\": ").Append(sound ? "true" : "false").Append(",\n");
                 sb.Append("  \"hideCursor\": ").Append(hideCursor ? "true" : "false").Append(",\n");

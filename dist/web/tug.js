@@ -6,29 +6,30 @@
 //   ← / → ：侧视拔河姿态（沿用原设计；sector 0 是 sector 4 的左右镜像）
 //   ↑ ：正脸「伸懒腰」式 —— 两只前爪趴住指针，屁股翘高、尾巴竖直，越拖越往上撑开
 //   ↓ ：正脸挂着 —— 两只前爪扒住指针、脸在边框下方、身体吊在下面拉长、后腿乱蹬、尾巴甩动
-//   ↗ ↖ / ↘ ↙ ：上面两种姿态再按对角线方向倾身（root.roll ±30°），下半身顺着拖动方向甩出去
+//   ↗ ↖ / ↘ ↙ ：上面两种姿态再按对角线方向倾身（斜上 30°，斜下 30° 到 36°），下半身顺着拖动方向甩出去
 // 不再旋转画布：影子、汗滴、重力方向永远和屏幕一致；方向切换时两套姿态用 CatPose.lerp 交叉过渡。
 // 宿主（TrayContext.SendTug）通过 catAPI.onTug 推 cc:tug 消息：
 //   { phase: 'start' | 'update' | 'end', sector: 0..7, e: 0..1 拉伸进度, speed: 0..1 拖动速度 }
 const CatTug = (() => {
-  const FADE_IN = 0.16;        // 咬住边框进入（秒）
-  const FADE_OUT = 0.20;       // 松手弹回（秒）
-  const PERIOD_SLOW = 0.62;    // 慢拖一拍
-  const PERIOD_FAST = 0.44;    // 快拖一拍
+  const FADE_IN = 0.19;        // 咬住边框进入（秒）
+  const FADE_OUT = 0.32;       // 松手弹回（秒）
+  const PERIOD_SLOW = 0.78;    // 慢拖一拍
+  const PERIOD_FAST = 0.41;    // 快拖一拍
   const IMPACT_DUR = 0.12;     // 猛拉那一下的用力线持续
-  const SWEAT_DUR = 0.12;      // 汗滴持续
+  const SWEAT_DUR = 0.23;      // 汗滴持续
   const PULL_DIST = 190;       // 拖 190px 拉满（与宿主 tugE 口径一致）
-  const BLEND_DUR = 0.16;      // 方向切换时姿态交叉过渡时长（秒）
+  const BLEND_DUR = 0.21;      // 方向切换时姿态交叉过渡时长（秒）
   const HALF_PI = Math.PI / 2;
   const DEG = Math.PI / 180;
-  const S22 = Math.sin(22 * DEG);      // 与 rig 俯视仰角一致的投影常数（只用于算锚点偏移）
-  const C22 = Math.cos(22 * DEG);
+  const HANG_CLEARANCE = 56; // below both suspended feet, including the kick
+  const TAIL_SWEEP = 1.72;   // radians to either side of the pelvis
   const DIAG_ROLL = 30 * DEG;          // 斜向倾身角
 
   const S = {
     active: false, fading: false,
     sector: 0,                 // 目标扇区 0..7
-    sectorFrom: 0, blend: 1,   // 方向切换过渡：从哪个扇区姿态过渡、进度 0..1
+    from: null, last: null, blend: 1,
+    drive: 0, release: 0, releaseK: 0, follow: 0,
     eTarget: 0, speedTarget: 0,
     e: 0, speed: 0,
     t: 0, beat: 0, k: 0, fade: 0,
@@ -102,21 +103,14 @@ const CatTug = (() => {
   // ------------------------------------------------------------------
   function setSector(sec) {
     if (sec === S.sector) return;
-    if (S.active) {
-      // 拖动中切方向：从当前显示的姿态（过渡中途取值更近的一端）交叉过渡到新方向
-      const cur = S.blend < 0.5 ? S.sectorFrom : S.sector;
-      S.sectorFrom = cur;
-      S.sector = sec;
-      S.blend = 0;
-    } else {
-      S.sector = sec;
-      S.sectorFrom = sec;
-      S.blend = 1;
-    }
+    // Snapshot the actual blended pose, including turns interrupted halfway.
+    S.from = S.fade > 0 ? S.last : null;
+    S.blend = S.from ? 0 : 1;
+    S.sector = sec;
   }
 
   function onMessage(d) {
-    if (!d || !d.phase) return;
+    if (!d || !d.phase || (d.phase === 'update' && !S.active)) return;
     if (typeof d.sector === 'number') {
       setSector(((Math.round(d.sector) % 8) + 8) % 8);
     } else if (d.dir === 1 || d.dir === -1) {
@@ -127,11 +121,18 @@ const CatTug = (() => {
     if (typeof d.speed === 'number') S.speedTarget = clamp01(d.speed);
     if (d.phase === 'start') {
       if (!S.active) {
-        S.beat = 0; S.t = 0; S.impact = 0; S.sweat = 0;
-        S.sectorFrom = S.sector; S.blend = 1;
-        if (S.fade === 0) {
-          S.e = S.eTarget; S.speed = S.speedTarget; S.k = 0;
+        if (!S.fading) {
+          S.beat = S.t = S.k = S.follow = S.impact = S.sweat = 0;
+          S.from = S.last = null;
+          S.blend = 1;
+          S.e = S.eTarget;
+          S.speed = S.speedTarget;
+          S.drive = 0.65;
+        } else {
+          S.from = S.last;
+          S.blend = 0;
         }
+        S.release = 0;
         soundStart();
         try { console.log('[tug] start sector=' + S.sector + ' e=' + S.eTarget.toFixed(2)); } catch (err) { }
       }
@@ -141,6 +142,9 @@ const CatTug = (() => {
       if (S.active) {
         S.active = false;
         S.fading = true;
+        S.releaseK = S.k;
+        S.release = 0;
+        S.speedTarget = 0;
         soundEnd();
         try { console.log('[tug] end'); } catch (err) { }
       }
@@ -152,7 +156,8 @@ const CatTug = (() => {
     S.e = 0; S.speed = 0; S.eTarget = 0; S.speedTarget = 0;
     S.t = 0; S.beat = 0; S.k = 0; S.fade = 0;
     S.impact = 0; S.sweat = 0;
-    S.sector = 0; S.sectorFrom = 0; S.blend = 1;
+    S.sector = 0; S.from = S.last = null; S.blend = 1;
+    S.drive = S.release = S.releaseK = S.follow = 0;
   }
 
   // ------------------------------------------------------------------
@@ -166,12 +171,14 @@ const CatTug = (() => {
     return p;
   }
 
-  // 正脸姿态的锚点：让两前爪中点（pawY+4.6, pawZ）在倾身 roll 后正好落在指针上
-  function faceAnchor(pawY, pawZ, roll) {
-    const c = Math.cos(roll), s = Math.sin(roll);
-    const py = pawY * c;                 // 前爪 x 对称 → 中点 x=0
-    const sx = -(-pawY * s);             // px = -y*sin(roll)
-    return { ax: -sx, ay: -(pawZ * S22 - py * C22) };
+  // The rig applies root rotations, floor lift and limb reach limits. Anchor
+  // after those operations, including during a turn, not in local pose space.
+  function anchored(pose) {
+    const rig = window.CatRig;
+    const body = rig.solve(pose);
+    const a = rig.project(body.legFL.toe);
+    const b = rig.project(body.legFR.toe);
+    return { pose, ax: -(a.x + b.x) / 2, ay: -(a.y + b.y) / 2 };
   }
 
   // ← / →：侧视拔河姿态（sx=+1 面朝右=向左拖；sx=-1 面朝左=向右拖）
@@ -205,7 +212,7 @@ const CatTug = (() => {
   function buildUpPose(k, t, impact, roll, sx) {
     const CP = window.CatPose;
     const trem = Math.sin(t * 46) * 0.35 * k;
-    const kick = Math.sin(t * 10) * 3.2 * k;
+    const kick = Math.sin(t * 5) * 1.2 * k;
     const pawX = 8.5, pawY = 1.2 * k, pawZ = 41;
     const lean = sx * 5 * k;
     const p = CP.make({
@@ -222,128 +229,217 @@ const CatTug = (() => {
     });
     faceOf(p, k);
     if (impact > 0) { p.fx.impactL = impact * 0.7; p.fx.impactR = impact; }
-    const a = faceAnchor(pawY + 4.6, pawZ, roll);
-    return { pose: p, ax: a.ax, ay: a.ay };
+    return p;
   }
 
   // ↓ / ↘ / ↙：正脸挂着 —— 前爪扒住指针、脸在边框下方、身体吊在下面拉长、后腿乱蹬
-  function buildDownPose(k, t, impact, roll, sx) {
+  function buildDownPose(k, t, roll, sx) {
     const CP = window.CatPose;
     const trem = Math.sin(t * 46) * 0.35 * k;
-    const kick = Math.sin(t * 10) * 5 * k;
-    const pawX = 25, pawZ = 6;
-    const pawY = 66 + 3 * k;
-    const lean = sx * 5 * k;
+    // Rotate the whole hanging pose about the grip. Offsetting the pelvis
+    // alone twists the spine and projects the tail straight through one leg.
+    const mirror = sx || 1;
+    const kick = mirror * Math.sin(t * 5) * 1.5 * k;
+    const pawX = 39 + 2 * k, pawZ = 12;
+    const pawY = 67 + 3 * k;
     const chestY = 43 + 3 * k;
-    const torso = 17 + 20 * k;
-    const pelvisY = chestY - torso;
+    const pelvisY = chestY - (20 + 17 * k);
     const hindY = pelvisY - 30;
     const p = CP.make({
-      root: { yaw: 0, pitch: 0, roll: roll, x: trem },
-      pelvis: { x: lean * 2.2, y: pelvisY, z: 0 },
-      chest: { x: lean, y: chestY, z: 4 },
-      head: { x: lean * 0.5, y: 56 + 3 * k, z: 14, yaw: sx * 4 * DEG, pitch: (-12 - 4 * k) * DEG, roll: 0 },
+      root: { roll: roll + sx * 6 * DEG * k, x: mirror * trem },
+      pelvis: { y: pelvisY, z: 0 },
+      chest: { y: chestY, z: 4 },
+      head: { y: 37 + 3 * k, z: 24, yaw: sx * 3 * DEG, pitch: (-9 - 3 * k) * DEG },
       legFL: { x: pawX, y: pawY, z: pawZ, curl: 0.35 },
       legFR: { x: -pawX, y: pawY, z: pawZ, curl: 0.35 },
-      legBL: { x: 13.5, y: hindY + kick, z: 0, curl: 0.5 + 0.2 * k },
-      legBR: { x: -13.5, y: hindY - kick, z: 0, curl: 0.5 + 0.2 * k },
-      tail: { lift: (-82 - 8 * k) * DEG, curlUp: (18 + 12 * k) * DEG, side: 0, curlSide: (20 + 18 * Math.sin(t * 3)) * DEG, wave: 0.25 * k, phase: t * 6, ground: 0 },
-      shadow: { alpha: 0.75 - 0.15 * k, scale: 0.9 - 0.1 * k }
+      legBL: { x: 15, y: hindY + kick, z: 8, curl: 0.32 + 0.18 * k },
+      legBR: { x: -15, y: hindY - kick, z: 8, curl: 0.32 + 0.18 * k },
+      tail: { lift: sx ? 0.54 : -HALF_PI, side: sx * TAIL_SWEEP,
+        curlUp: sx ? -1.34 + 0.43 * Math.sin(t * 3) : -0.2,
+        curlSide: sx ? mirror * 0.15 : 0.3 * Math.sin(t * 3), wave: mirror * 0.15 * k,
+        phase: t * 6, ground: 0 },
+      shadow: { alpha: 0 }
     });
+    // The rig normally flattens low paws and blends their contact patch
+    // into the belly. Move that plane below both suspended feet.
+    p.root.floorDrop = HANG_CLEARANCE;
     faceOf(p, k);
-    if (impact > 0) { p.fx.impactL = impact * 0.7; p.fx.impactR = impact; }
-    const a = faceAnchor(pawY + 4.6, pawZ, roll);
-    return { pose: p, ax: a.ax, ay: a.ay };
+    p.earL.splay = p.earR.splay = (1 - 3 * k) * DEG;
+    return p;
   }
 
   // 单个扇区的姿态 + 锚点（锚点 = 相对指针的屏幕偏移，单位与姿态一致，乘 scale 后用）
-  function buildSector(sector, k, t, impact) {
-    if (sector === 1) return buildDownPose(k, t, impact, +DIAG_ROLL, +1);   // ↘
-    if (sector === 2) return buildDownPose(k, t, impact, 0, 0);              // ↓
-    if (sector === 3) return buildDownPose(k, t, impact, -DIAG_ROLL, -1);    // ↙
+  function sectorPose(sector, k, t, impact) {
+    if (sector === 1) return buildDownPose(k, t, +DIAG_ROLL, +1);   // ↘
+    if (sector === 2) return buildDownPose(k, t, 0, 0);              // ↓
+    if (sector === 3) return buildDownPose(k, t, -DIAG_ROLL, -1);    // ↙
     if (sector === 5) return buildUpPose(k, t, impact, +DIAG_ROLL, -1);      // ↖
     if (sector === 6) return buildUpPose(k, t, impact, 0, 0);                // ↑
     if (sector === 7) return buildUpPose(k, t, impact, -DIAG_ROLL, +1);      // ↗
-    if (sector === 0) {                                                      // →
-      return { pose: buildPose(k, t, impact, 1, -1), ax: (50 + 21 * k), ay: 19 };
-    }
-    return { pose: buildPose(k, t, impact, 1, +1), ax: -(50 + 21 * k), ay: 19 };  // ←
+    return buildPose(k, t, impact, 1, sector === 0 ? -1 : 1);
   }
 
-  // 方向切换过渡：from → to 按 w（已 smoothstep）交叉
-  function buildBlended(k, t, impact, from, to, w) {
-    if (from === to || w >= 0.999) return buildSector(to, k, t, impact);
-    const a = buildSector(from, k, t, impact);
-    const b = buildSector(to, k, t, impact);
-    return {
-      pose: window.CatPose.lerp(a.pose, b.pose, w),
-      ax: a.ax + (b.ax - a.ax) * w,
-      ay: a.ay + (b.ay - a.ay) * w
-    };
+  function buildSector(sector, k, t, impact) {
+    return anchored(sectorPose(sector, k, t, impact));
   }
 
-  // ------------------------------------------------------------------
-  // 每帧推进。返回 null（完全不在动作中）或
-  //   { fade, sweat, k, impact, sector, pose, ax, ay }：
-  //   fade 0..1：姿态/位置过渡权重（已被 smoothstep）
-  //   pose：当前拔河姿态（方向切换时已交叉混合）；ax/ay：锚点相对指针的偏移（单位 × scale）
-  // ------------------------------------------------------------------
-  function update(dt) {
-    if (!S.active && !S.fading) return null;
-    if (!(dt > 0)) dt = 0.016;
+  // A slow crouch, a short push, then a longer recovery. The hind feet
+  // alternate on successive pulls. They settle when the pointer stops.
+  function animate(p, phase, pull, recoil) {
+    const moving = S.drive;
+    const strain = S.k;
+    const breathe = Math.sin(S.t * 4.8);
+    const brace = moving * (1 - pull);
+    const kick = Math.sin(S.beat * Math.PI) * Math.sin(phase * Math.PI);
+    const mirror = S.sector === 3 ? -1 : 1;
+    const step = mirror * kick * moving;
+    const follow = S.follow - strain;
+    const side = S.sector === 0 || S.sector === 4;
+    const hanging = S.sector >= 1 && S.sector <= 3;
 
-    // 方向切换过渡进度
-    if (S.blend < 1) S.blend = Math.min(1, S.blend + dt / BLEND_DUR);
-
-    // 拉伸进度 / 速度的平滑跟踪
-    S.e += (S.eTarget - S.e) * (1 - Math.exp(-dt / 0.08));
-    S.speed += (S.speedTarget - S.speed) * (1 - Math.exp(-dt / 0.12));
-
-    if (S.active) {
-      const period = PERIOD_SLOW + (PERIOD_FAST - PERIOD_SLOW) * S.speed;
-      S.t += dt;
-      const before = S.beat;
-      S.beat = (S.beat + dt / period) % 1;
-      // 猛拉那一拍：beat 越过 0.5（b 从蓄力到峰值的中段）→ 用力线 + 两颗汗滴
-      if (before < 0.5 && S.beat >= 0.5) { S.impact = 1; S.sweat = 1; }
-      const b = 0.5 - 0.5 * Math.cos(S.beat * Math.PI * 2);
-      // 拉伸量 = 进度主导（0.30 → 1.0）× 节拍脉动（0.66 → 1.0）
-      const kT = (0.30 + 0.70 * S.e) * (0.66 + 0.34 * b);
-      S.k += (kT - S.k) * (1 - Math.exp(-dt / 0.055));
-      S.fade = Math.min(1, S.fade + dt / FADE_IN);
-      if (S.impact > 0) S.impact = Math.max(0, S.impact - dt / IMPACT_DUR);
-      if (S.sweat > 0) S.sweat = Math.max(0, S.sweat - dt / SWEAT_DUR);
+    p.pelvis.y += 1.1 * breathe - 3.3 * brace + 2.6 * recoil;
+    p.chest.y += 0.7 * breathe - 1.6 * brace + 1.8 * recoil;
+    p.head.y += 0.6 * Math.sin(S.t * 4.8 - 0.5) - 2.2 * brace + 5 * follow;
+    p.head.pitch += 0.23 * follow - 0.08 * brace;
+    p.head.roll += 0.055 * step;
+    const nearEar = mirror > 0 ? p.earL : p.earR;
+    const farEar = mirror > 0 ? p.earR : p.earL;
+    nearEar.pitch += 0.54 * follow + 0.045 * Math.sin(S.t * 7.1);
+    farEar.pitch += 0.47 * follow + 0.04 * Math.sin(S.t * 7.1 - 0.9);
+    if (hanging) {
+      // Swing from the grip and keep the tail clear of the kicking feet.
+      p.root.roll += mirror * 0.045 * Math.sin(S.t * 4) + 0.025 * step;
+      p.tail.lift += 0.16 * follow;
+      p.tail.curlSide += 0.14 * step;
+      p.tail.wave += mirror * (0.06 + 0.08 * moving);
     } else {
-      S.fade -= dt / FADE_OUT;
-      if (S.fade <= 0) {
-        S.fade = 0; S.fading = false; S.impact = 0; S.sweat = 0; S.k = 0;
-        return null;
-      }
+      p.tail.lift += 0.42 * follow + 0.09 * Math.sin(S.t * 4.8 - 1);
+      p.tail.curlSide += 0.26 * Math.sin(S.t * 4.1 - 0.7) + 0.21 * step;
+      p.tail.wave += 0.14 + 0.2 * moving;
     }
-
-    const bl = buildBlended(S.k, S.t, S.impact, S.sectorFrom, S.sector, smooth(S.blend));
-    return {
-      fade: smooth(S.fade), sweat: S.sweat, k: S.k, impact: S.impact,
-      sector: S.sector, pose: bl.pose, ax: bl.ax, ay: bl.ay
-    };
+    p.tail.phase = S.t * 5.4;
+    if (side) {
+      p.pelvis.z -= 5 * strain;
+      p.chest.z -= 3.5 * strain;
+      p.legBL.z -= 4 * step;
+      p.legBR.z += 4 * step;
+      p.legBL.y += 5 * Math.max(0, step);
+      p.legBR.y += 5 * Math.max(0, -step);
+    } else {
+      if (!hanging) p.pelvis.x += 3 * step + 1.1 * Math.sin(S.t * 4);
+      p.legBL.y += (hanging ? 6 : 3) * step;
+      p.legBR.y -= (hanging ? 6 : 3) * step;
+      p.legBL.z += 3 * step;
+      p.legBR.z -= 3 * step;
+    }
+    const effort = clamp01(pull * moving + 0.28 * strain);
+    p.eyes.open = clamp01(0.74 - 0.95 * effort + 0.3 * recoil);
+    p.eyes.happy = 0.18 + 0.76 * effort;
+    p.mouth.open = 0.09 + 0.17 * strain + 0.32 * effort;
   }
 
-  // 两颗汗滴：在「指针为原点」的屏幕坐标系里画（不随方向旋转），往左上、右上飞溅
+  // Swing the paws around the cheeks on the way up and back down. A
+  // straight lerp brings the paws and ears through the same screen position.
+  function blendPose(from, to, t) {
+    const pose = window.CatPose.lerp(from, to, t);
+    const hangChange = (to.root.floorDrop - from.root.floorDrop) / HANG_CLEARANCE;
+    const arc = 4 * t * (1 - t) * Math.abs(hangChange);
+    if (arc > 0) {
+      // Turn toward the viewer before lifting the forelegs past the eyes.
+      const target = hangChange > 0 ? to : from;
+      const yaw = target.root.yaw - pose.root.yaw;
+      pose.root.yaw += 0.58 * arc * Math.atan2(Math.sin(yaw), Math.cos(yaw));
+      pose.legFL.x += 14 * arc;
+      pose.legFR.x -= 14 * arc;
+      pose.legFL.y -= 8 * arc;
+      pose.legFR.y -= 8 * arc;
+    }
+    // On a reversal, uncurl behind the pelvis before sweeping out on
+    // the other side. Keep the endpoint poses exact for interrupted turns.
+    if (from.root.floorDrop && to.root.floorDrop) {
+      const sweep = clamp01(Math.abs(from.tail.side - to.tail.side) / (2 * TAIL_SWEEP));
+      pose.tail.curlUp *= 1 - 4 * t * (1 - t) * sweep;
+    }
+    return pose;
+  }
+
+  function displayPose(base, frame) {
+    return frame.fade >= 1 ? frame.pose :
+      blendPose(base, frame.pose, frame.fade);
+  }
+
+  function update(dt, tempo = 1) {
+    if (!S.active && !S.fading) return null;
+    dt = Math.min(0.05, dt > 0 ? dt : 0.016);
+    const track = (v, goal, tau) => v + (goal - v) * (1 - Math.exp(-dt / tau));
+    S.t += dt;
+    S.e = track(S.e, S.eTarget, 0.075);
+    S.speed = track(S.speed, S.speedTarget, 0.065);
+    S.drive = track(S.drive, S.active ? clamp01(5 * S.speed + Math.abs(S.eTarget - S.e) * 4) : 0, 0.13);
+    S.impact = Math.max(0, S.impact - dt / IMPACT_DUR);
+    S.sweat = Math.max(0, S.sweat - dt / SWEAT_DUR);
+    const prev = S.beat;
+    const period = PERIOD_SLOW + (PERIOD_FAST - PERIOD_SLOW) * clamp01(S.speed * 2);
+    // Change the effort rhythm only. Grip, direction changes and release stay
+    // synchronized with window resizing, even when the cat is tired.
+    S.beat += dt * tempo / period;
+    const phase = S.beat % 1;
+    const pull = smooth(clamp01((phase - 0.19) / 0.23)) *
+                 (1 - smooth(clamp01((phase - 0.46) / 0.54)));
+    let recoil = 0;
+    if (S.active) {
+      if (prev % 1 < 0.42 && phase >= 0.42 && S.drive > 0.28) {
+        S.impact = S.sweat = 1;
+      }
+      const base = 0.22 + 0.56 * S.e;
+      S.k = track(S.k, clamp01(base + S.drive * (0.42 * pull - 0.14)), 0.045);
+      S.fade = Math.min(1, S.fade + dt / FADE_IN);
+    } else {
+      S.release += dt;
+      S.fade = Math.max(0, S.fade - dt / FADE_OUT);
+      if (!S.fade) { reset(); return null; }
+      // Carry the motion through release instead of holding a frozen pose.
+      recoil = Math.sin(28 * S.release) * Math.exp(-7 * S.release);
+      S.k = S.releaseK * Math.exp(-13 * S.release);
+    }
+    S.follow = track(S.follow, S.k, 0.095);
+    let pose = sectorPose(S.sector, S.k, S.t, S.impact);
+    animate(pose, phase, pull, recoil);
+    if (S.from) {
+      S.blend = Math.min(1, S.blend + dt / BLEND_DUR);
+      const t = smooth(S.blend);
+      pose = blendPose(S.from, pose, t);
+      if (S.blend === 1) S.from = null;
+    }
+    S.last = pose;
+    const frame = anchored(pose);
+    frame.ay -= recoil * (5 + 7 * S.releaseK);
+    frame.fade = smooth(S.fade);
+    frame.sweat = S.sweat * frame.fade;
+    frame.k = S.k;
+    frame.impact = S.impact;
+    frame.sector = S.sector;
+    return frame;
+  }
+
   function drawSweat(ctx, scale, alpha) {
     if (!(alpha > 0.01)) return;
-    const s = (scale || 1) / 1.35;      // 设计稿按 1.35 倍缩放绘制
+    const t = 1 - S.sweat;
     ctx.save();
+    ctx.scale(scale || 1, scale || 1);
+    const hang = S.last ? S.last.root.floorDrop / HANG_CLEARANCE : 0;
+    if (hang) ctx.rotate(-S.last.root.roll * hang);
     ctx.strokeStyle = 'rgba(190,235,255,' + (0.95 * alpha).toFixed(3) + ')';
-    ctx.lineWidth = Math.max(2, 4 * s);
+    ctx.lineWidth = 3;
     ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(-24 * s, 2 * s);
-    ctx.lineTo(-36 * s, -24 * s);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(22 * s, 0);
-    ctx.lineTo(32 * s, -26 * s);
-    ctx.stroke();
+    for (const d of [-1, 1]) {
+      const x = d * (15 + 19 * t + 13 * hang);
+      const y = -22 * hang - 36 * t + 17 * t * t + (d === 1 ? 2 : 0);
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + d * 6 * alpha, y - 12 * alpha);
+      ctx.stroke();
+    }
     ctx.restore();
   }
 
@@ -353,6 +449,7 @@ const CatTug = (() => {
     buildPose: buildPose,
     buildSector: buildSector,
     drawSweat: drawSweat,
+    displayPose: displayPose,
     reset: reset,
     setSound: function (v) { soundOn = !!v; },
     get active() { return S.active || S.fading; },

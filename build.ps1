@@ -1,6 +1,7 @@
 # CatCursorLite build script
 # Compiles src\*.cs with the .NET Framework 4.8 C# compiler (csc.exe) and assembles dist\.
 # Usage:  .\build.ps1
+param([ValidateSet("dist","dist-sprite","dist-resize","tests/out/release")][string]$OutputFolder = "dist")
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $root
@@ -8,7 +9,7 @@ Set-Location $root
 $csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $sdk = Join-Path $root '_sdk\pkg'
 $src = Join-Path $root 'src'
-$dist = Join-Path $root 'dist'
+$dist = Join-Path $root $OutputFolder
 
 if (-not (Test-Path $csc)) { throw "csc.exe not found at $csc" }
 if (-not (Test-Path "$sdk\lib\net462\Microsoft.Web.WebView2.Core.dll")) {
@@ -23,7 +24,7 @@ Write-Host "[1/3] compiling CatCursorLite.exe ..."
     /win32icon:"$root\icon.ico" /win32manifest:"$src\app.manifest" `
     /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Net.Http.dll `
     "/r:$sdk\lib\net462\Microsoft.Web.WebView2.Core.dll" `
-    "$src\Program.cs" "$src\TrayContext.cs" "$src\OverlayForm.cs" "$src\Native.cs" "$src\ResizeProbe.cs" "$src\DComp.cs" "$src\Settings.cs" 2>&1 | ForEach-Object { Write-Host $_ }
+    "$src\Program.cs" "$src\TrayContext.cs" "$src\OverlayForm.cs" "$src\Native.cs" "$src\CatCursor.cs" "$src\ResizeProbe.cs" "$src\SpriteSurface.cs" "$src\Settings.cs" 2>&1 | ForEach-Object { Write-Host $_ }
 if ($LASTEXITCODE -ne 0) { throw "csc failed" }
 
 Write-Host "[2/3] copying WebView2 runtime bits + web assets ..."

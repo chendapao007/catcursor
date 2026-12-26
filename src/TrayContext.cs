@@ -1,5 +1,5 @@
 // Cat cursor Lite - tray application context: mirrors the Electron main process
-// (tray menu, settings, per-display overlays, 16 ms pointer polling, global hook -> cat).
+// (tray menu, settings, per-display overlays, 16 ms pointer polling, raw mouse input).
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -10,7 +10,42 @@ using Microsoft.Win32;
 
 namespace CatCursorLite
 {
-    class TrayContext : ApplicationContext
+    // One owner for the physical pointer, even with a WebView on every display.
+    // A frame may arrive after a hardware event but before the next timer tick.
+    sealed class IdleCursor
+    {
+        public bool Playing { get; private set; }
+        public bool Interrupted { get; private set; }
+        long lastInput;
+        int x, y;
+
+        public void Input(long now)
+        {
+            Interrupted |= Playing || now - lastInput >= 10000;
+            Playing = false;
+            lastInput = now;
+        }
+
+        public void Observe(int px, int py, long now)
+        {
+            x = px; y = py;
+            lastInput = now;
+            Interrupted = Playing = false;
+        }
+
+        public bool CanMove(int px, int py, long now)
+        {
+            return !Interrupted && now - lastInput >= 10000 && px == x && py == y;
+        }
+
+        public void Moved(int px, int py)
+        {
+            x = px; y = py;
+            Playing = true;
+        }
+    }
+
+    partial class TrayContext : ApplicationContext
     {
         const string AppName = "猫猫指针";
 
@@ -21,6 +56,7 @@ namespace CatCursorLite
         static readonly string UserDataFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Cat cursor lite", "WebView2");
 
         readonly Settings settings;
+        readonly Action<OverlayForm> initializeOverlay;
         readonly List<OverlayForm> overlays = new List<OverlayForm>();
         readonly Stopwatch clock = Stopwatch.StartNew();
         readonly bool debug;
@@ -30,8 +66,11 @@ namespace CatCursorLite
         string lastKey;
         double lastX = double.NaN;
         double lastY = double.NaN;
+        bool lastHeld;
         double lastLeftDown = -1e9;
         bool quitting;
+        long lastFailureMs = -30000;
+        bool recoveryPending;
 
         // 拖动窗口改大小 -> 「拔河猫」（设计稿：design\拖动窗口大小-动作设计稿.md）
         bool tugPending;            // 左键按在缩放热区上，还没拖出 8px
@@ -47,47 +86,43 @@ namespace CatCursorLite
 
         NotifyIcon tray;
         ContextMenuStrip menu;
-        MouseHook hook;
+        readonly MouseInput mouse = new MouseInput();
+        readonly IdleCursor toy = new IdleCursor();
         Timer tickTimer;
         Timer debounceTimer;
         Timer quitTimer;
 
-        public TrayContext()
+        public TrayContext() : this(Settings.Load(), f => f.BeginInit())
+        {
+            CreateTray();
+            StartTracking();
+            Dbg("ready. displays=" + DescribeScreens());
+            SetupTestHooks();
+        }
+
+        TrayContext(Settings initial, Action<OverlayForm> initialize)
         {
             logPath = Environment.GetEnvironmentVariable("CC_LOG");
             if (string.IsNullOrEmpty(logPath)) logPath = Path.Combine(Path.GetTempPath(), "catcursorlite.log");
             debug = Settings.Debug || Environment.GetEnvironmentVariable("CC_LOG") != null;
 
-            settings = Settings.Load();
+            settings = initial;
+            initializeOverlay = initialize;
             Dbg("start lite exe=" + ExePath);
 
-            CreateTray();
-
-            hook = new MouseHook();
-            hook.ButtonDown += OnHookButton;
-            hook.ButtonUp += OnHookButtonUp;
-            hook.Wheel += OnHookWheel;
-            hook.HWheel += OnHookHWheel;
-            hook.Error += delegate(string m) { Dbg("hook error: " + m); };
-            hook.Install();
-            Dbg("hook installed=" + hook.Installed);
+            mouse.ButtonDown += OnButton;
+            mouse.Motion += delegate { if (!testPointerSet) toy.Input(clock.ElapsedMilliseconds); };
+            mouse.ButtonUp += OnButtonUp;
+            mouse.Wheel += OnWheel;
+            mouse.HWheel += OnHWheel;
 
             OverlayForm.WebDir = WebDir;
             OverlayForm.UserDataFolder = UserDataFolder;
             OverlayForm.DebugMode = debug;
-            CreateOverlays();
-
-            SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
 
             tickTimer = new Timer();
             tickTimer.Interval = 16;
             tickTimer.Tick += delegate { Tick(); };
-            tickTimer.Start();
-
-            SyncCursor();
-            Dbg("ready. displays=" + DescribeScreens());
-
-            SetupTestHooks();
         }
 
         string DescribeScreens()
@@ -139,6 +174,44 @@ namespace CatCursorLite
             return it;
         }
 
+        static readonly string[] MoodNames = { "自动变化", "精力充沛", "好奇", "撒娇", "犯困" };
+        static readonly string[] Moods = { "auto", "95,65,82,40,5", "68,93,42,35,22", "52,45,33,93,26", "26,30,16,65,86" };
+
+        void EditMood()
+        {
+            string[] values = (settings.mood == "auto" ? Moods[2] : settings.mood).Split(',');
+            string[] names = { "精力", "好奇心", "兴奋度", "亲密度", "困意" };
+            using (Form dialog = new Form())
+            {
+                dialog.Text = "猫咪心情 · 自定义";
+                dialog.StartPosition = FormStartPosition.CenterScreen;
+                dialog.AutoScaleDimensions = new SizeF(96, 96);
+                dialog.AutoScaleMode = AutoScaleMode.Dpi;
+                dialog.ClientSize = new Size(368, 302);
+                dialog.BackColor = Color.FromArgb(251, 249, 244);
+                dialog.MaximizeBox = dialog.MinimizeBox = false;
+                dialog.FormBorderStyle = FormBorderStyle.FixedDialog;
+                for (int i = 0; i < names.Length; i++)
+                {
+                    int index = i, y = 20 + 46 * i;
+                    Label number = new Label { Left = 318, Top = y, AutoSize = true, Text = values[i] };
+                    TrackBar bar = new TrackBar { Left = 78, Top = y - 5, Width = 230, Maximum = 100,
+                        TickFrequency = 10, Value = int.Parse(values[i]), AccessibleName = names[i] };
+                    bar.ValueChanged += delegate { number.Text = values[index] = bar.Value.ToString(); };
+                    dialog.Controls.Add(new Label { Left = 18, Top = y, AutoSize = true, Text = names[i] });
+                    dialog.Controls.Add(bar);
+                    dialog.Controls.Add(number);
+                }
+                Button save = new Button { Left = 164, Top = 254, Width = 84, Height = 30, Text = "应用", DialogResult = DialogResult.OK };
+                Button cancel = new Button { Left = 260, Top = 254, Width = 84, Height = 30, Text = "取消", DialogResult = DialogResult.Cancel };
+                dialog.Controls.Add(save);
+                dialog.Controls.Add(cancel);
+                dialog.AcceptButton = save;
+                dialog.CancelButton = cancel;
+                if (dialog.ShowDialog() == DialogResult.OK) SetSetting("mood", string.Join(",", values));
+            }
+        }
+
         void BuildMenu()
         {
             if (menu == null) return;
@@ -146,10 +219,22 @@ namespace CatCursorLite
             menu.Items.Add(Item(settings.paused ? "恢复猫猫" : "暂停猫猫", false, delegate { SetSetting("paused", !settings.paused); }));
             menu.Items.Add(new ToolStripSeparator());
 
-            ToolStripMenuItem colour = new ToolStripMenuItem("毛色");
-            colour.DropDownItems.Add(Item("黑猫", settings.coat == "black", delegate { SetSetting("coat", "black"); }));
-            colour.DropDownItems.Add(Item("橘色虎斑猫", settings.coat == "orange", delegate { SetSetting("coat", "orange"); }));
+            ToolStripMenuItem colour = new ToolStripMenuItem("品种与花色");
+            foreach (var entry in Settings.Coats)
+            {
+                string key = entry.Key;
+                colour.DropDownItems.Add(Item(entry.Value, settings.coat == key, delegate { SetSetting("coat", key); }));
+            }
             menu.Items.Add(colour);
+
+            ToolStripMenuItem mood = new ToolStripMenuItem("猫咪心情");
+            for (int i = 0; i < Moods.Length; i++)
+            {
+                string value = Moods[i];
+                mood.DropDownItems.Add(Item(MoodNames[i], settings.mood == value, delegate { SetSetting("mood", value); }));
+            }
+            mood.DropDownItems.Add(Item("自定义…", Array.IndexOf(Moods, settings.mood) < 0, delegate { EditMood(); }));
+            menu.Items.Add(mood);
 
             ToolStripMenuItem size = new ToolStripMenuItem("大小");
             size.DropDownItems.Add(Item("小", Near(settings.scale, Settings.SizeSmall), delegate { SetSetting("scale", Settings.SizeSmall); }));
@@ -163,7 +248,7 @@ namespace CatCursorLite
             menu.Items.Add(Item("拖动窗口时使劲", settings.windowTug, delegate { SetSetting("windowTug", !settings.windowTug); }));
             menu.Items.Add(Item("开机自启", settings.autoStart, delegate { SetSetting("autoStart", !settings.autoStart); }));
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(Item("喵一声", false, delegate { TriggerMeow(); }));
+            menu.Items.Add(Item("喵一声", false, delegate { Meow(); }));
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(Item("退出猫猫指针", false, delegate { QuitApp(); }));
 
@@ -201,6 +286,7 @@ namespace CatCursorLite
         {
             if (key == "paused") { bool v = (bool)value; if (settings.paused == v) return; settings.paused = v; }
             else if (key == "coat") { string v = (string)value; if (settings.coat == v) return; settings.coat = v; }
+            else if (key == "mood") { string v = Settings.ValidMood((string)value); if (settings.mood == v) return; settings.mood = v; }
             else if (key == "scale") { double v = (double)value; if (Near(settings.scale, v)) return; settings.scale = v; }
             else if (key == "sound") { bool v = (bool)value; if (settings.sound == v) return; settings.sound = v; }
             else if (key == "hideCursor") { bool v = (bool)value; if (settings.hideCursor == v) return; settings.hideCursor = v; }
@@ -213,24 +299,46 @@ namespace CatCursorLite
             ApplySettings(key);
         }
 
+        void StartTracking()
+        {
+            if (quitting || settings.paused || tickTimer.Enabled) return;
+            lastFailureMs = -30000;
+            try { mouse.Start(); }
+            catch (Exception ex) { Dbg("raw input unavailable: " + ex.Message); }
+            SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
+            CreateOverlays();
+            tickTimer.Start();
+        }
+
+        void StopTracking()
+        {
+            tickTimer.Stop();
+            if (debounceTimer != null) debounceTimer.Stop();
+            recoveryPending = false;
+            SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
+            lastLeftDown = -1e9;
+            try { mouse.Stop(); }
+            finally
+            {
+                CursorHider.Show();
+                DestroyOverlays();
+            }
+            Dbg("tracking stopped; input=" + mouse.Handle + " overlays=" + overlays.Count);
+        }
+
         void ApplySettings(string changedKey)
         {
+            toy.Input(clock.ElapsedMilliseconds);
             BuildMenu();
+            if (changedKey == "paused")
+            {
+                if (settings.paused) StopTracking();
+                else StartTracking();
+                return;
+            }
             BroadcastConfig();
             if (changedKey == "autoStart") AutoStart.Set(settings.autoStart, ExePath);
             if (changedKey == "windowTug" && !settings.windowTug) CancelTug("setting off");
-            if (changedKey == "paused")
-            {
-                if (settings.paused)
-                {
-                    CancelTug("paused");
-                    foreach (OverlayForm f in overlays) f.HideOverlay();
-                    activeKey = null;
-                }
-                lastKey = null;
-                lastX = double.NaN;
-                lastY = double.NaN;
-            }
             SyncCursor();
         }
 
@@ -238,13 +346,15 @@ namespace CatCursorLite
         {
             foreach (OverlayForm f in overlays)
             {
-                if (f.Ready) f.SendConfig(settings.paused, settings.coat, settings.scale, settings.sound);
+                if (f.Ready) f.SendConfig(settings.paused, settings.coat, settings.scale, settings.sound, settings.mood);
             }
         }
 
         void SyncCursor()
         {
-            bool want = settings.hideCursor && !settings.paused && !quitting;
+            OverlayForm current = FindOverlay(activeKey);
+            bool want = settings.hideCursor && !settings.paused && !quitting &&
+                        current != null && current.PageReady && current.ShownOnScreen;
             if (want)
             {
                 if (!CursorHider.IsHidden)
@@ -268,13 +378,14 @@ namespace CatCursorLite
         // ------------------------------------------------------------------
         void CreateOverlays()
         {
+            if (settings.paused || quitting) return;
             DestroyOverlays();
             foreach (Screen sc in Screen.AllScreens)
             {
                 OverlayForm f = new OverlayForm(sc.Bounds, sc.DeviceName, Dbg, OnOverlayReady, OnOverlayPageReady, OnOverlayFailed);
+                f.BallPosition = MoveBall;
                 overlays.Add(f);
-                f.ShowOverlay();
-                f.BeginInit();
+                initializeOverlay(f);
             }
             activeKey = null;
             lastKey = null;
@@ -285,6 +396,9 @@ namespace CatCursorLite
 
         void DestroyOverlays()
         {
+            CancelTug("destroy overlays");
+            tugForm = null;
+            tugHwnd = IntPtr.Zero;
             foreach (OverlayForm f in overlays)
             {
                 try { f.CloseOverlay(); } catch { }
@@ -308,18 +422,6 @@ namespace CatCursorLite
         void OnOverlayReady(OverlayForm f)
         {
             Dbg("overlay ready " + f.DisplayId);
-            if (quitting) return;
-            if (!settings.paused && f.DisplayId == activeKey)
-            {
-                f.ShowOverlay();
-                lastKey = null;
-                lastX = double.NaN;
-                lastY = double.NaN;
-            }
-            else
-            {
-                f.HideOverlay();
-            }
         }
 
         // The overlay page finished loading: the shim + catAPI listeners are in place now,
@@ -327,10 +429,12 @@ namespace CatCursorLite
         void OnOverlayPageReady(OverlayForm f)
         {
             Dbg("overlay page ready " + f.DisplayId);
-            if (quitting) return;
-            f.SendConfig(settings.paused, settings.coat, settings.scale, settings.sound);
+            if (quitting || settings.paused || !overlays.Contains(f)) return;
+            f.SendConfig(settings.paused, settings.coat, settings.scale, settings.sound, settings.mood);
             if (f.DisplayId == activeKey && !settings.paused)
             {
+                f.ShowOverlay();
+                SyncCursor();
                 lastKey = null;
                 lastX = double.NaN;
                 lastY = double.NaN;
@@ -339,7 +443,9 @@ namespace CatCursorLite
 
         void OnOverlayFailed(OverlayForm f)
         {
-            Dbg("overlay failed; scheduled rebuild");
+            if (quitting || settings.paused || !overlays.Contains(f)) return;
+            SyncCursor();
+            recoveryPending = true;
             ScheduleRebuild();
         }
 
@@ -351,7 +457,7 @@ namespace CatCursorLite
 
         void ScheduleRebuild()
         {
-            if (quitting) return;
+            if (quitting || settings.paused) return;
             if (debounceTimer == null)
             {
                 debounceTimer = new Timer();
@@ -359,7 +465,22 @@ namespace CatCursorLite
                 debounceTimer.Tick += delegate
                 {
                     debounceTimer.Stop();
-                    if (quitting) return;
+                    if (quitting || settings.paused) return;
+                    if (recoveryPending)
+                    {
+                        recoveryPending = false;
+                        long now = clock.ElapsedMilliseconds;
+                        if (now - lastFailureMs < 30000)
+                        {
+                            // Avoid repeated restarts. Do not persist an automatic pause.
+                            settings.paused = true;
+                            ApplySettings("paused");
+                            if (tray != null) tray.ShowBalloonTip(5000, AppName,
+                                "渲染进程连续启动失败，已暂停。请检查 WebView2 运行时后恢复猫猫。", ToolTipIcon.Warning);
+                            return;
+                        }
+                        lastFailureMs = now;
+                    }
                     CreateOverlays();
                     if (!settings.paused) SyncCursor();
                 };
@@ -400,6 +521,33 @@ namespace CatCursorLite
         int testPointerX;
         int testPointerY;
 
+        void MoveBall(OverlayForm sender, int x, int y)
+        {
+            if (quitting || settings.paused || sender != FindOverlay(activeKey) ||
+                !sender.ShownOnScreen || tugActive || tugPending || Control.MouseButtons != MouseButtons.None) return;
+            ApplyBallPosition(sender, x, y);
+        }
+
+        void ApplyBallPosition(OverlayForm sender, int x, int y)
+        {
+            Rectangle bounds = sender.BoundsPhysical;
+            if (x < 0 || x >= bounds.Width || y < 0 || y >= bounds.Height) return;
+            Native.POINT pt;
+            if (!GetPointer(out pt) || !toy.CanMove(pt.X, pt.Y, clock.ElapsedMilliseconds)) return;
+            int tx = bounds.Left + x, ty = bounds.Top + y;
+            if (testPointerSet) { testPointerX = tx; testPointerY = ty; }
+            else if ((pt.X != tx || pt.Y != ty) && !Native.SetCursorPos(tx, ty))
+            {
+                toy.Input(clock.ElapsedMilliseconds);
+                return;
+            }
+            // Mirror Locate's conversion exactly. A matching sample is our
+            // own frame, not a new command to the cat or the idle timer.
+            toy.Moved(tx, ty);
+            lastX = x / sender.DpiScale;
+            lastY = y / sender.DpiScale;
+        }
+
         void Tick()
         {
             if (quitting || settings.paused) return;
@@ -431,24 +579,32 @@ namespace CatCursorLite
                 lastKey = null;
                 lastX = double.NaN;
                 lastY = double.NaN;
-                e.ShowOverlay();
-                Dbg("active display " + e.DisplayId + " " + e.BoundsPhysical + " visible=true");
+                if (e.PageReady) e.ShowOverlay();
+                SyncCursor();
+                Dbg("active display " + e.DisplayId + " " + e.BoundsPhysical + " visible=" + e.ShownOnScreen);
             }
 
-            if (e.Ready && e.PageReady && (lastKey != e.DisplayId || lx != lastX || ly != lastY))
+            // Stationary drags are still active input. Also report the release
+            // when the pointer hasn't moved since the press.
+            bool held = Control.MouseButtons != MouseButtons.None;
+            if (e.Ready && e.PageReady && (toy.Interrupted || lastKey != e.DisplayId || lx != lastX || ly != lastY || held != lastHeld))
             {
                 lastKey = e.DisplayId;
                 lastX = lx;
                 lastY = ly;
-                e.SendPointer(lx, ly);
+                lastHeld = held;
+                e.SendPointer(lx, ly, held, toy.Interrupted || toy.Playing);
+                toy.Observe(pt.X, pt.Y, clock.ElapsedMilliseconds);
             }
 
             // 拖动窗口改大小：「拔河猫」进度推进（也要在指针没动时跑，速度才会衰减）
             UpdateTug(pt, e);
+            e.RequestFrame();
+            if (e.ShownOnScreen && settings.hideCursor && !CursorHider.IsHidden) SyncCursor();
         }
 
         // ------------------------------------------------------------------
-        // Global mouse hook
+        // Background raw mouse input
         // ------------------------------------------------------------------
         bool GetPointer(out Native.POINT pt)
         {
@@ -462,9 +618,11 @@ namespace CatCursorLite
             return Native.GetCursorPos(out pt);
         }
 
-        void OnHookButton(string raw)
+        void OnButton(string raw)
         {
             if (quitting || settings.paused) return;
+            toy.Input(clock.ElapsedMilliseconds);
+            if (raw == "L") CursorHider.SetPressed(true);
             string button = raw == "L" ? "left" : raw == "R" ? "right" : raw == "M" ? "both" : raw == "X1" ? "left" : raw == "X2" ? "right" : null;
             if (button == null) return;
 
@@ -477,10 +635,11 @@ namespace CatCursorLite
             lastKey = e.DisplayId;
             lastX = lx;
             lastY = ly;
-            e.SendPointer(lx, ly);
+            lastHeld = true;
+            e.SendPointer(lx, ly, true);
 
             // 「拔河猫」：左键按在窗口的缩放热区（边/角）上 → 先不发 press，等拖出 8px 再进入动作；
-            // 原地松手（没拖动）在 OnHookButtonUp 里补一次普通点击，不影响原来的单击行为。
+            // 原地松手（没拖动）在 OnButtonUp 里补一次普通点击，不影响原来的单击行为。
             if (raw == "L" && settings.windowTug)
             {
                 ResizeHit hit = ResizeProbe.HitTest(pt.X, pt.Y);
@@ -516,10 +675,12 @@ namespace CatCursorLite
             }
         }
 
-        void OnHookButtonUp(string raw)
+        void OnButtonUp(string raw)
         {
+            toy.Input(clock.ElapsedMilliseconds);
             if (raw != "L") return;
             if (quitting) return;
+            CursorHider.SetPressed(false);
             if (tugActive)
             {
                 EndTug("mouse up");
@@ -690,9 +851,10 @@ namespace CatCursorLite
             if (tugActive) EndTug(reason);
         }
 
-        void OnHookWheel(int delta)
+        void OnWheel(int delta)
         {
             if (quitting || settings.paused || delta == 0) return;
+            toy.Input(clock.ElapsedMilliseconds);
             Native.POINT pt;
             if (!GetPointer(out pt)) return;
             double lx, ly;
@@ -701,9 +863,10 @@ namespace CatCursorLite
             e.SendScroll(0, delta / 120.0 * 100);
         }
 
-        void OnHookHWheel(int delta)
+        void OnHWheel(int delta)
         {
             if (quitting || settings.paused || delta == 0) return;
+            toy.Input(clock.ElapsedMilliseconds);
             Native.POINT pt;
             if (!GetPointer(out pt)) return;
             double lx, ly;
@@ -712,14 +875,16 @@ namespace CatCursorLite
             e.SendScroll(delta / 120.0 * 100, 0);
         }
 
-        void TriggerMeow()
+        void Meow()
         {
             if (settings.paused || quitting) return;
+            toy.Input(clock.ElapsedMilliseconds);
             Native.POINT pt;
             if (!GetPointer(out pt)) return;
             double lx, ly;
             OverlayForm e = Locate(pt, out lx, out ly);
-            if (e != null) e.SendMeow(1);
+            if (e == null) return;
+            e.SendMeow(1);
         }
 
         // ------------------------------------------------------------------
@@ -730,14 +895,9 @@ namespace CatCursorLite
             if (quitting) return;
             quitting = true;
             Dbg("quitting");
-            try { if (tickTimer != null) tickTimer.Stop(); } catch { }
-            try { if (debounceTimer != null) debounceTimer.Stop(); } catch { }
             try { if (quitTimer != null) quitTimer.Stop(); } catch { }
-            try { hook.Dispose(); } catch { }
-            try { SystemEvents.DisplaySettingsChanged -= OnDisplayChanged; } catch { }
-            try { CancelTug("quit"); } catch { }
+            try { StopTracking(); } catch { }
             try { if (tray != null) { tray.Visible = false; tray.Dispose(); tray = null; } } catch { }
-            try { DestroyOverlays(); } catch { }
             try { bool ok = CursorHider.Show(); Dbg("cursor restored ok=" + ok); } catch { }
             try { ExitThread(); } catch { }
         }
@@ -806,7 +966,7 @@ namespace CatCursorLite
                 {
                     tw.Stop();
                     Dbg("test wheel: 120");
-                    OnHookWheel(120);
+                    OnWheel(120);
                 };
                 tw.Start();
             }
@@ -820,21 +980,21 @@ namespace CatCursorLite
                 {
                     t.Stop();
                     Dbg("test press: left");
-                    OnHookButton("L");
+                    OnButton("L");
                     Timer t2 = new Timer();
                     t2.Interval = 120;
                     t2.Tick += delegate
                     {
                         t2.Stop();
                         Dbg("test press: left again (double click -> meow)");
-                        OnHookButton("L");
+                        OnButton("L");
                         Timer t3 = new Timer();
                         t3.Interval = 300;
                         t3.Tick += delegate
                         {
                             t3.Stop();
                             Dbg("test press: wheel 120");
-                            OnHookWheel(120);
+                            OnWheel(120);
                         };
                         t3.Start();
                     };
@@ -899,7 +1059,7 @@ namespace CatCursorLite
                 wait0.Stop();
                 wait0.Dispose();
                 Dbg("test drag: button down at " + testPointerX + "," + testPointerY);
-                OnHookButton("L");
+                OnButton("L");
                 Timer mv = new Timer();
                 mv.Interval = testDragStepMs;
                 int i = 0;
@@ -920,7 +1080,7 @@ namespace CatCursorLite
                             hold.Stop();
                             hold.Dispose();
                             Dbg("test drag: button up at " + testPointerX + "," + testPointerY);
-                            OnHookButtonUp("L");
+                            OnButtonUp("L");
                         };
                         hold.Start();
                     }
@@ -980,8 +1140,7 @@ namespace CatCursorLite
         protected override void Dispose(bool disposing)
         {
             try { CursorHider.Show(); } catch { }
-            try { if (hook != null) hook.Dispose(); } catch { }
-            try { SystemEvents.DisplaySettingsChanged -= OnDisplayChanged; } catch { }
+            try { if (disposing && !quitting) StopTracking(); } catch { }
             try { if (tray != null) { tray.Visible = false; tray.Dispose(); } } catch { }
             base.Dispose(disposing);
         }

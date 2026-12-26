@@ -6,3 +6,11 @@ tests/out/tug-*.png
 tests/out/frames-*.png
 tests/out/frames-*/
 *.tmp
+
+# 本地测试、备份和预览包
+/tests/out/
+/dist-resize/
+/dist-sprite/
+/*.exe.bak
+/dist.7z
+/CatCursorLite-tug-preview.zip

@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>拔河猫 · 动作对比</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f8f6f1;color:#1a1a21;font:16px "Microsoft YaHei",sans-serif}
+main{max-width:1170px;margin:6vh auto;padding:0 24px}small{font-weight:bold;letter-spacing:2px;color:#716e66}
+h1{margin:10px 0 5px;font-size:34px}p{color:#686766;margin:8px 0 24px;line-height:1.6}
+section{display:grid;grid-template-columns:1fr 1fr;gap:14px}article{position:relative;border-radius:20px;overflow:hidden;background:#354a5e}
+canvas{width:100%;display:block;cursor:grab;touch-action:none}canvas:active{cursor:grabbing}
+b{position:absolute;top:17px;left:18px;color:white;pointer-events:none;font-size:16px}article+article b{color:#ffce63}
+footer{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin:20px 0}button,select{font:inherit;padding:9px 16px;cursor:pointer;background:white;border:1px solid #ddd9d1;border-radius:20px;color:inherit}
+button:first-child{background:#22222b;color:white;border-color:#22222b}output{margin-left:auto;color:#6f6762}progress{width:100%;accent-color:#ce8f19;height:6px}
+@media(max-width:680px){main{margin:20px auto;padding:0 14px}section{grid-template-columns:1fr}article{max-width:420px;margin:auto}h1{font-size:27px}b{font-size:14px}}
+</style>
+<main>
+<small>CAT CURSOR　/　MOTION STUDY</small>
+<h1>拔河猫 · 动作对比</h1>
+<p>两边跟随同一个指针。观察转弯时的前爪、停住后的呼吸和松手时的回弹。也可以在任一画面按住拖动。</p>
+<section>
+<article><b>原版</b><canvas width="1080" height="860"></canvas></article>
+<article><b>新版</b><canvas width="1080" height="860"></canvas></article>
+</section>
+<progress value="0" max="1"></progress>
+<footer><button id="pause">暂停</button><button id="restart">重播</button>
+<select id="scene" aria-label="动作"><option value="rightDown">右下拖动</option><option value="leftDown">左下拖动</option><option value="turn">连续转向</option><option value="pull">水平发力</option><option value="hang">向下悬挂</option><option value="up">向上伸展</option></select>
+<select id="rate" aria-label="速度"><option value="1">正常速度</option><option value=".5">半速</option><option value=".25">四分之一速</option></select>
+<select id="coat" aria-label="品种与花色"></select><output></output></footer>
+</main>
+<script src="../web/cat_lib.js"></script>
+<script src="../web/breeds.js"></script>
+<script src="tug-before.js"></script>
+<script src="../web/tug.js"></script>
+<script>
+const $ = id=>document.getElementById(id), canvases=[...document.querySelectorAll('canvas')];
+const cats=[BeforeTug,CatTug], W=540,H=430,scale=1.22;
+const clock=document.querySelector('progress'), statusText=document.querySelector('output');
+const limit=x=>Math.max(0,Math.min(1,x)), ease=x=>limit(x)**2*(3-2*limit(x));
+let time=0, elapsed=0, prev=0, last, ctrl, paused=false, manual=null;
+function restart(){
+  manual=null;time=0;last=null;
+  cats.forEach(c=>{c.reset();c.setSound(false)});
+  const p=demo(0);
+  ctrl=CatController.create({x:p.x,y:p.y,scale,reducedMotion:false});ctrl.setBounds(W,H);
+}
+function demo(t){
+  const mode=$('scene').value, q=ease((t-.55)/1.64),back=ease((t-3.45)/.8);
+  let x=270,y=215,dx=0,dy=0;
+  if(mode==='rightDown'||mode==='leftDown'){
+    const sign=mode==='rightDown'?1:-1;
+    x=270-sign*85;y=80;dy=147*q-75*back;dx=sign*dy;
+  }
+  if(mode==='pull'){x=102;dx=280*q-105*back}
+  if(mode==='hang'){y=86;dy=156*q-74*back}
+  if(mode==='up'){y=346;dy=-168*q+74*back}
+  if(mode==='turn'){
+    const a=4.3*ease((t-1.1)/1.94)-2.45*back;
+    dx=105*ease((t-.55)/.94)*Math.cos(a);dy=105*ease((t-.55)/.94)*Math.sin(a);
+  }
+  return {x:x+dx,y:y+dy,dx,dy,down:t>.55&&t<4.56};
+}
+function point(ev){
+  const r=ev.target.getBoundingClientRect();
+  return {x:limit((ev.clientX-r.left)/r.width)*W,y:limit((ev.clientY-r.top)/r.height)*H};
+}
+function play(run){paused=!run;$('pause').textContent=run?'暂停':'继续'}
+canvases.forEach(c=>{
+  c.onpointerdown=e=>{
+    c.setPointerCapture(e.pointerId);const p=point(e);
+    manual={...p,x0:p.x,y0:p.y,dx:0,dy:0,down:true};play(true);
+  };
+  c.onpointermove=e=>{if(manual&&manual.down&&c.hasPointerCapture(e.pointerId)){
+    const p=point(e);Object.assign(manual,p,{dx:p.x-manual.x0,dy:p.y-manual.y0});
+  }};
+  c.onlostpointercapture=()=>{if(manual)manual.down=false};
+});
+function draw(ctx,c,p,view,dt){
+  const info=c.update(dt);
+  ctx.setTransform(2,0,0,2,0,0);ctx.fillStyle='#354a5e';ctx.fillRect(0,0,W,H);
+  const vertical=!manual && ['hang','up'].includes($('scene').value);
+  ctx.fillStyle='#48677e';
+  if(vertical)ctx.fillRect(0,p.y,W,H-p.y);else ctx.fillRect(p.x,0,W-p.x,H);
+  ctx.fillStyle='#a8c2d3';
+  if(vertical)ctx.fillRect(0,p.y-.7,W,1.4);else ctx.fillRect(p.x-.7,0,1.4,H);
+  let pose=view.pose, x=view.x, y=view.y;
+  if(info){
+    x+=(p.x+info.ax*scale-x)*info.fade;y+=(p.y+info.ay*scale-y)*info.fade;
+    pose=c.displayPose?c.displayPose(pose,info):info.fade>=.999?info.pose:CatPose.lerp(pose,info.pose,info.fade);
+  }
+  if(info && c.displayPose){
+    ctx.save();ctx.translate(p.x,p.y);c.drawSweat(ctx,scale,info.sweat);ctx.restore();
+  }
+  CatRig.draw(ctx,pose,{x,y,scale});
+  ctx.save();ctx.translate(p.x,p.y);
+  if(info && !c.displayPose)c.drawSweat(ctx,scale,info.sweat);
+  ctx.beginPath();ctx.arc(0,0,6,0,Math.PI*2);ctx.fillStyle='#131318';ctx.fill();ctx.strokeStyle='white';ctx.lineWidth=2.5;ctx.stroke();ctx.restore();
+}
+function loop(ts){
+  requestAnimationFrame(loop);
+  let dt=Math.min(.05,(ts-prev)/1000||.016)*Number($('rate').value);prev=ts;
+  if(paused)return;
+  elapsed+=dt*1000;
+  if(!manual){time+=dt;if(time>=5.65)restart()}
+  const p=manual||demo(time), dist=Math.hypot(p.dx,p.dy);
+  const pulling=p.down&&(dist>8||last?.pulling);
+  const sector=dist<14&&last?.pulling?last.sector:(Math.round(Math.atan2(p.dy,p.dx)*4/Math.PI)+8)%8;
+  const inst=last?limit(Math.hypot(p.x-last.x,p.y-last.y)/(dt*2400)):0;
+  const speed=pulling&&last?.pulling?last.speed+(inst-last.speed)*(1-Math.exp(-dt/.14)):0;
+  if(pulling||last?.pulling)cats.forEach(c=>c.onMessage({phase:pulling?(last?.pulling?'update':'start'):'end',sector,e:limit(dist/190),speed}));
+  if(!last||last.x!==p.x||last.y!==p.y)ctrl.pointerMove(p.x,p.y,elapsed);
+  const view=ctrl.update(dt,elapsed);
+  canvases.forEach((c,i)=>draw(c.getContext('2d'),cats[i],p,view,dt));
+  last={...p,pulling,sector,speed};
+  clock.value=time/5.65;
+  statusText.textContent=manual?'手动拖动 · 重播可返回演示':time<.8?'准备抓握':time<3.1?'拖动发力':time<3.45?'停住':time<4.56?'回拉':'松手回弹';
+}
+$('pause').onclick=()=>play(paused);
+$('restart').onclick=$('scene').onchange=()=>{restart();play(true)};
+for(const [key,coat] of Object.entries(CatRig.COATS))
+  $('coat').add(new Option(({black:'黑猫',orange:'橘色虎斑猫'})[key]||coat.label,key));
+$('coat').onchange=()=>{CatRig.coat=$('coat').value};
+$('coat').value=CatRig.coat='siamese';
+restart();requestAnimationFrame(loop);
+</script>
+</html>
