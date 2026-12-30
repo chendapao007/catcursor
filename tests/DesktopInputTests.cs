@@ -187,14 +187,31 @@ namespace CatCursorLite
                 {
                     app.menu = trayMenu;
                     app.BuildMenu();
-                    bool actions = false, coats = false, moods = false;
+                    bool actions = false, coats = false, moods = false, icons = false;
                     foreach (ToolStripItem item in trayMenu.Items)
                     {
                         actions |= item.Text == "日常动作";
                         coats |= item.Text == "品种与花色";
                         moods |= item.Text == "猫咪心情";
+                        icons |= item.Text == "桌面图标互动";
                     }
-                    DesktopInputTests.Check(!actions && coats && moods, "tray keeps coat and mood settings without manual actions");
+                    DesktopInputTests.Check(!actions && coats && moods && icons, "tray keeps coat, mood and desktop icon settings without manual actions");
+                    DesktopInputTests.Check(DesktopIcons.Classify("回收站", null) == "recycle"
+                        && DesktopIcons.Classify("此电脑", null) == "folder"
+                        && DesktopIcons.Classify("Spotify", null) == "music"
+                        && DesktopIcons.Classify("Steam", null) == "game"
+                        && DesktopIcons.Classify("Google Chrome", null) == "browser"
+                        && DesktopIcons.Classify("VS Code", null) == "code"
+                        && DesktopIcons.Classify("photo.png", @"C:\photo.png") == "image"
+                        && DesktopIcons.Classify("backup.zip", @"C:\backup.zip") == "archive"
+                        && DesktopIcons.Classify("notes.txt", @"C:\notes.txt") == "file", "desktop icon classifier covers all 8 app categories");
+                    var readSafe = DesktopIcons.ReadIcons();
+                    DesktopInputTests.Check(readSafe != null, "desktop icon reader fails safe without throwing");
+                    string recycleUri = DesktopIcons.GetIconDataUri(new DesktopIcon { Id = "shell:recycle", Name = "回收站", Category = "recycle" }, 64);
+                    string pcUri = DesktopIcons.GetIconDataUri(new DesktopIcon { Id = "shell:thispc", Name = "此电脑", Category = "folder" }, 64);
+                    DesktopInputTests.Check(!string.IsNullOrEmpty(recycleUri) && recycleUri.StartsWith("data:image/png;base64,")
+                        && !string.IsNullOrEmpty(pcUri) && pcUri.StartsWith("data:image/png;base64,"),
+                        "high-res shell icon bitmap extraction (recycle & this pc)");
                     app.menu = null;
                 }
                 app.StartTracking();

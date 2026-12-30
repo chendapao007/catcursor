@@ -26,6 +26,9 @@ namespace CatCursorLite
                    name == "Shell_SecondaryTrayWnd" || name == "SHELLDLL_DefView";
         }
 
+        static IntPtr slowHwnd;
+        static int slowUntilTick;
+
         // WM_NCHITTEST resize codes
         public const int HTLEFT = 10, HTRIGHT = 11, HTTOP = 12, HTTOPLEFT = 13,
                          HTTOPRIGHT = 14, HTBOTTOM = 15, HTBOTTOMLEFT = 16, HTBOTTOMRIGHT = 17;
@@ -45,21 +48,28 @@ namespace CatCursorLite
                 if (GetClassName(root, name, name.Capacity) == 0 || IsShellSurface(name.ToString())) return null;
 
                 // 1) authoritative: ask the top-level window what this point means.
-                //    (Only on mouse-down, so the 30 ms budget never sits on the per-move path.)
-                IntPtr lParam = (IntPtr)(((y & 0xFFFF) << 16) | (x & 0xFFFF));
-                IntPtr res = IntPtr.Zero;
-                IntPtr ok = Native.SendMessageTimeout(root, Native.WM_NCHITTEST, IntPtr.Zero, lParam,
-                    Native.SMTO_ABORTIFHUNG | Native.SMTO_BLOCK, 30, out res);
-                if (ok != IntPtr.Zero)
+                //    Use a tight timeout and brief backoff per busy window so rapid
+                //    top-edge clicks never stall the raw-input loop during modal sizing.
+                int now = Environment.TickCount;
+                if (root != slowHwnd || unchecked(now - slowUntilTick) >= 0)
                 {
-                    int ht = (int)(res.ToInt64() & 0xFFFF);
-                    if (ht >= HTLEFT && ht <= HTBOTTOMRIGHT)
+                    IntPtr lParam = (IntPtr)(((y & 0xFFFF) << 16) | (x & 0xFFFF));
+                    IntPtr res = IntPtr.Zero;
+                    IntPtr ok = Native.SendMessageTimeout(root, Native.WM_NCHITTEST, IntPtr.Zero, lParam,
+                        Native.SMTO_ABORTIFHUNG | Native.SMTO_BLOCK, 12, out res);
+                    if (ok != IntPtr.Zero)
                     {
-                        ResizeHit h = new ResizeHit();
-                        h.Hwnd = root; h.HT = ht;
-                        return h;
+                        int ht = (int)(res.ToInt64() & 0xFFFF);
+                        if (ht >= HTLEFT && ht <= HTBOTTOMRIGHT)
+                        {
+                            ResizeHit h = new ResizeHit();
+                            h.Hwnd = root; h.HT = ht;
+                            return h;
+                        }
+                        return null;   // HTCLIENT / HTCAPTION / HTSCROLL / HTCLOSE ...: definitely not a resize border
                     }
-                    return null;   // HTCLIENT / HTCAPTION / HTSCROLL / HTCLOSE ...: definitely not a resize border
+                    slowHwnd = root;
+                    slowUntilTick = unchecked(now + 500);
                 }
 
                 // 2) fallback: message blocked or timed out -> geometric edge test

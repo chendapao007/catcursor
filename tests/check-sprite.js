@@ -27,7 +27,7 @@ const world = {
 world.window = world;
 vm.createContext(world);
 const web=path.resolve(__dirname,'..',process.argv[2] || 'web');
-for (const file of ['shim','cat_lib','breeds','sound','tug','life','pursuit','overlay']) {
+for (const file of ['shim','cat_lib','breeds','sound','tug','life','pursuit','icon_memory','icons','overlay']) {
   vm.runInContext(fs.readFileSync(path.join(web,file+'.js'),'utf8'),world,{filename:file});
 }
 const buffer = new ArrayBuffer(4);
@@ -133,6 +133,15 @@ renderFrames(5);
   const [, , sx, sy] = result.split(':').map(Number);
   assert(sx + 160 > 950 && sy + 160 > 450, 're-entry spawned far from pointer: ' + sx + ',' + sy);
 }
+// Desktop icon messages must flow through shim + overlay cleanly without breaking frame packets.
+send('icons',[{id:'d1',name:'Games',cat:'folder',ix:1100,iy:500,iw:48,ih:48,bx:1088,by:496,bw:72,bh:74,sel:false,vis:true}]);
+send('icon-event',{kind:'click',id:'d1',cat:'folder',ix:1100,iy:500,iw:48,ih:48});
+renderFrames(4);
+send('icon-drag',{phase:'start',id:'d1',cat:'folder',x:1120,y:520,vx:150,vy:0,speed:220,sector:0,iw:48,ih:48,sudden:false});
+renderFrames(4);
+send('icon-drag',{phase:'end',id:'d1',cat:'folder',x:1160,y:520,vx:500,vy:0,speed:500,sector:0,iw:48,ih:48,sudden:true});
+renderFrames(6);
+console.log('PASS desktop icon bridge packets (icons, click event, carry drag, sudden tumble)');
 console.log('PASS automatic idle action, mood config and pointer interruption');
 
 // Exercise real bridge ordering, especially the meow sent after a double-click.

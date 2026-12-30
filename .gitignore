@@ -12,5 +12,8 @@ tests/out/frames-*/
 /dist-resize/
 /dist-sprite/
 /*.exe.bak
+/CatNative-*.exe
 /dist.7z
 /CatCursorLite-tug-preview.zip
+/_sdk/native/
+/dist-native/

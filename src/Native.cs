@@ -69,8 +69,8 @@ namespace CatCursorLite
         public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out RECT pvAttribute, int cbAttribute);
 
         // ---- system cursor hiding (same technique as the Electron helper) ----
-        const uint SPI_SETCURSORS = 0x0057;
-        const uint SPIF_SENDCHANGE = 0x02;
+        public const uint SPI_SETCURSORS = 0x0057;
+        public const uint SPIF_SENDCHANGE = 0x02;
 
         // OCR_SIZE* use the directional cat artwork in CatCursor instead.
         public static readonly uint[] DotCursorIds = new uint[] {
@@ -93,16 +93,42 @@ namespace CatCursorLite
         public static extern bool SystemParametersInfo(uint uiAction, uint uiParam, IntPtr pvParam, uint fWinIni);
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool DestroyCursor(IntPtr hCursor);
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern IntPtr CopyImage(IntPtr image, uint type, int x, int y, uint flags);
     }
 
-    /// <summary>Use the dot for ordinary pointers while preserving drag directions.</summary>
+    /// <summary>Temporary Win32 cursor artwork, shared by the two desktop clients.</summary>
     static class CursorHider
     {
         static bool hidden;
         static uint pressedId;
+        static int lastPressTick;
+        static bool hasPressTick;
+        static string currentCoat = "black";
         static readonly object gate = new object();
+        static readonly System.Collections.Generic.Dictionary<ulong, IntPtr> cache =
+            new System.Collections.Generic.Dictionary<ulong, IntPtr>();
 
         public static bool IsHidden { get { return hidden; } }
+        public static bool IsPressed { get { lock (gate) { return pressedId != 0; } } }
+        public static string Coat { get { lock (gate) { return currentCoat; } } }
+
+        public static bool SetCoat(string coat)
+        {
+            string next = string.IsNullOrEmpty(coat) ? "black" : coat;
+            lock (gate)
+            {
+                if (currentCoat == next) return true;
+                currentCoat = next;
+                ClearCache();
+                pressedId = 0;
+                if (!hidden) return true;
+                bool ok = true;
+                foreach (uint id in CatCursor.Theme)
+                    if (!ApplyCat(id, false)) ok = false;
+                return ok;
+            }
+        }
 
         static IntPtr MakeDotCursor()
         {
@@ -120,12 +146,32 @@ namespace CatCursorLite
             return Native.CreateCursor(IntPtr.Zero, 16, 16, 32, 32, andMask, xorMask);
         }
 
+        static void ClearCache()
+        {
+            foreach (IntPtr h in cache.Values)
+                if (h != IntPtr.Zero) Native.DestroyCursor(h);
+            cache.Clear();
+        }
+
+        static IntPtr CloneCached(uint id, bool pressed)
+        {
+            ulong key = ((ulong)id << 1) | (pressed ? 1UL : 0UL);
+            IntPtr template;
+            if (!cache.TryGetValue(key, out template) || template == IntPtr.Zero)
+            {
+                template = CatCursor.Create(id, pressed, currentCoat);
+                if (template == IntPtr.Zero) return IntPtr.Zero;
+                cache[key] = template;
+            }
+            return Native.CopyImage(template, 2 /* IMAGE_CURSOR */, 0, 0, 0);
+        }
+
         static bool ApplyCat(uint id, bool pressed)
         {
             IntPtr h = IntPtr.Zero;
             try
             {
-                h = CatCursor.Create(id, pressed);
+                h = CloneCached(id, pressed);
                 if (h == IntPtr.Zero || !Native.SetSystemCursor(h, id)) return false;
                 h = IntPtr.Zero; // SetSystemCursor consumed the private cursor.
                 return true;
@@ -135,15 +181,52 @@ namespace CatCursorLite
         }
 
         // Change only the active resize slot on button transitions, never on mouse move.
+        // Cached templates avoid rebuilding GDI+ bitmaps or stalling WM_INPUT on rapid edge clicks.
         public static void SetPressed(bool down)
         {
             lock (gate)
             {
                 if (!hidden) return;
-                if (pressedId != 0 && ApplyCat(pressedId, false)) pressedId = 0;
-                if (!down || pressedId != 0) return;
+                if (!down)
+                {
+                    if (pressedId != 0 && ApplyCat(pressedId, false)) pressedId = 0;
+                    return;
+                }
+                if (pressedId != 0)
+                {
+                    if (ApplyCat(pressedId, false)) pressedId = 0;
+                    else return;
+                }
+                int now = Environment.TickCount;
+                if (hasPressTick && unchecked(now - lastPressTick) < 90) return;
                 uint id = CatCursor.Current();
-                if (id != 0 && ApplyCat(id, true)) pressedId = id;
+                if (id != 0 && ApplyCat(id, true))
+                {
+                    pressedId = id;
+                    lastPressTick = now;
+                    hasPressTick = true;
+                }
+            }
+        }
+
+        // Leave the user's precision, busy, help and forbidden cursors alone.
+        public static bool UseCatTheme()
+        {
+            lock (gate)
+            {
+                if (hidden) return true;
+                bool complete = false;
+                try
+                {
+                    foreach (uint id in CatCursor.Theme)
+                    {
+                        if (!ApplyCat(id, false)) return false;
+                        hidden = true;
+                    }
+                    complete = true;
+                    return true;
+                }
+                finally { if (!complete) Show(); }
             }
         }
 
@@ -172,10 +255,12 @@ namespace CatCursorLite
         {
             lock (gate)
             {
+                ClearCache();
                 if (!hidden) return false;
                 pressedId = 0;
-                bool ok = Native.SystemParametersInfo(0x0057, 0, IntPtr.Zero, 0x02);
-                hidden = false;
+                hasPressTick = false;
+                bool ok = Native.SystemParametersInfo(Native.SPI_SETCURSORS, 0, IntPtr.Zero, Native.SPIF_SENDCHANGE);
+                hidden = !ok;
                 return ok;
             }
         }
