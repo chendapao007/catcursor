@@ -30,13 +30,17 @@ namespace CatCursorLite
             IntPtr src, ref Point origin, uint colorKey, ref uint blend, uint flags);
 
         IntPtr dc, bitmap, prior, pixels;
-        public readonly int Side, Bytes;
+        public readonly int Width, Height, Side, Bytes;
 
-        public SpriteSurface(int side)
+        public SpriteSurface(int side) : this(side, side) { }
+
+        public SpriteSurface(int width, int height)
         {
-            Side = side;
-            Bytes = checked(side * side * 4);
-            BitmapInfo info = new BitmapInfo { size = 40, width = side, height = -side, planes = 1, depth = 32 };
+            Width = width;
+            Height = height;
+            Side = Math.Max(width, height);
+            Bytes = checked(width * height * 4);
+            BitmapInfo info = new BitmapInfo { size = 40, width = width, height = -height, planes = 1, depth = 32 };
             dc = CreateCompatibleDC(IntPtr.Zero);
             if (dc != IntPtr.Zero)
                 bitmap = CreateDIBSection(dc, ref info, 0, out pixels, IntPtr.Zero, 0);
@@ -50,21 +54,29 @@ namespace CatCursorLite
 
         public bool Present(IntPtr hwnd, IntPtr source, Rectangle screen, int x, int y)
         {
+            return Present(hwnd, source, screen, x, y, true);
+        }
+
+        public bool Present(IntPtr hwnd, IntPtr source, Rectangle screen, int x, int y, bool punchCursorHole)
+        {
             // Clamp the source rectangle at monitor boundaries, including negative origins.
-            Rectangle area = Rectangle.Intersect(new Rectangle(x, y, Side, Side), new Rectangle(Point.Empty, screen.Size));
+            Rectangle area = Rectangle.Intersect(new Rectangle(x, y, Width, Height), new Rectangle(Point.Empty, screen.Size));
             if (area.Width <= 0 || area.Height <= 0) return false;
             Point origin = new Point(area.X - x, area.Y - y);
             Point pos = new Point(screen.X + area.X, screen.Y + area.Y);
             Size size = area.Size;
             Copy(pixels, source, (UIntPtr)(uint)Bytes);
-            // Keep the actual hit point alpha-zero even during a tug or a chase.
-            Native.POINT pt;
-            if (Native.GetCursorPos(out pt))
+            if (punchCursorHole)
             {
-                int x0 = pt.X - screen.X - x, y0 = pt.Y - screen.Y - y;
-                for (int row = Math.Max(0, y0 - 1); row <= Math.Min(Side - 1, y0 + 1); row++)
-                    for (int col = Math.Max(0, x0 - 1); col <= Math.Min(Side - 1, x0 + 1); col++)
-                        Marshal.WriteInt32(pixels, (row * Side + col) * 4, 0);
+                // Keep the actual hit point alpha-zero even during a tug or a chase.
+                Native.POINT pt;
+                if (Native.GetCursorPos(out pt))
+                {
+                    int x0 = pt.X - screen.X - x, y0 = pt.Y - screen.Y - y;
+                    for (int row = Math.Max(0, y0 - 1); row <= Math.Min(Height - 1, y0 + 1); row++)
+                        for (int col = Math.Max(0, x0 - 1); col <= Math.Min(Width - 1, x0 + 1); col++)
+                            Marshal.WriteInt32(pixels, (row * Width + col) * 4, 0);
+                }
             }
             uint blend = 0x01ff0000; // AC_SRC_OVER, 255 constant alpha, AC_SRC_ALPHA
             return UpdateLayeredWindow(hwnd, IntPtr.Zero, ref pos, ref size, dc, ref origin, 0, ref blend, 2);

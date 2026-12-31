@@ -25,8 +25,7 @@ namespace CatCursorLite
     sealed partial class Motion
     {
         const int Frames=48, Count=31;
-        readonly Joint[] keys=new Joint[Frames*Count*3];
-        readonly Joint[] tails=new Joint[Frames*3*24*12];
+        readonly Joint[] keys, tails;
         // The last two channels carry local ear pitch and splay, in radians.
         public const int EarStart=41;
         public readonly Joint[] J=new Joint[EarStart+2];
@@ -43,6 +42,11 @@ namespace CatCursorLite
         public Motion(int? seed=null)
         {
             random=seed.HasValue?new Random(seed.Value):new Random();
+            keys=new Joint[Frames*Count*3];
+            tails=new Joint[Frames*3*24*12];
+            actions=new Joint[Tug+16][];
+            voice=new Joint[21*VoiceChannels];
+            clips=new System.Collections.Generic.Dictionary<string,int>();
             using (var b=new BinaryReader(typeof(Motion).Assembly.GetManifestResourceStream("motion"))) {
                 for(int i=0;i<keys.Length;i++) keys[i]=new Joint(b.ReadSingle(),b.ReadSingle(),b.ReadSingle());
                 for(int i=0;i<tails.Length;i++) tails[i]=new Joint(b.ReadInt16()/4095f,b.ReadInt16()/4095f,b.ReadInt16()/4095f);
@@ -50,6 +54,18 @@ namespace CatCursorLite
                 for(int i=0;i<voice.Length;i++) voice[i]=new Joint(b.ReadSingle(),b.ReadSingle(),b.ReadSingle());
                 ReadLife(b);
             }
+        }
+
+        // Lightweight peer sharing immutable baked motion tables (zero duplicate memory for handoff animations).
+        internal Motion(Motion shared)
+        {
+            random=new Random(17);
+            keys=shared.keys;
+            tails=shared.tails;
+            actions=shared.actions;
+            voice=shared.voice;
+            clips=shared.clips;
+            lengths=shared.lengths;
         }
 
         Joint Sample(int clip,int joint,double u)
@@ -85,24 +101,27 @@ namespace CatCursorLite
             Run=running;
             Expression=new Joint();
             Attention=1;
-            for(int i=0;i<Count;i++) {
-                Joint v=Sample(0,i,rest);
-                if(walking>0) v=Joint.Mix(v,Joint.Mix(Sample(1,i,stride),Sample(2,i,stride),running),walking);
-                J[i>28?i+12:i]=v;
-            }
-            double view=angle/(2*Math.PI);
-            view=(view-Math.Floor(view))*24;
-            if(view>=24) view=0;
-            for(int i=0;i<12;i++) {
-                Joint v=Tail(0,i,rest,view);
-                if(walking>0) v=Joint.Mix(v,Joint.Mix(Tail(1,i,stride,view),Tail(2,i,stride,view),running),walking);
-                J[29+i]=J[28+i]+v.Unit*(52f/12);
+            if(breed.Kind!=AnimalKind.Cat) AnimalLocomotion(rest,stride,walking,running);
+            else {
+                for(int i=0;i<Count;i++) {
+                    Joint v=Sample(0,i,rest);
+                    if(walking>0) v=Joint.Mix(v,Joint.Mix(Sample(1,i,stride),Sample(2,i,stride),running),walking);
+                    J[i>28?i+12:i]=v;
+                }
+                double view=angle/(2*Math.PI);
+                view=(view-Math.Floor(view))*24;
+                if(view>=24) view=0;
+                for(int i=0;i<12;i++) {
+                    Joint v=Tail(0,i,rest,view);
+                    if(walking>0) v=Joint.Mix(v,Joint.Mix(Tail(1,i,stride,view),Tail(2,i,stride,view),running),walking);
+                    J[29+i]=J[28+i]+v.Unit*(52f/12);
+                }
             }
             for(int i=0;i<EarStart;i++) {
                 Joint v=J[i];
                 J[i]=new Joint(v.X*c+v.Z*s,v.Y,v.Z*c-v.X*s);
             }
-            if(breed.Kind!=AnimalKind.Cat) ApplyAnimalPose(J,true);
+
             double blink=rest*4%4.7;
             Open=(float)Math.Min(1,Math.Abs(blink-3.6)/.098);
         }
@@ -351,7 +370,8 @@ namespace CatCursorLite
             // Keep crisp alternating walk footsteps when stepping backward instead of a reverse gallop.
             double forwardRun=Smooth((fwdDot+.15)/.55);
             runWeight+=(Smooth((gaitSpeed-82)/75)*forwardRun-runWeight)*(1-Math.Exp(-dt/.065));
-            double rate=Math.Min(5,travel/(dt*(40+60*runWeight)));
+            double distance=breed.Kind==AnimalKind.Cat?40+60*runWeight:AnimalStride(runWeight);
+            double rate=Math.Min(breed.Kind==AnimalKind.Hamster?8:5,travel/(dt*distance));
             // Reverse walk phase when backing away while facing the cursor so planted paws
             // push forward on the floor (zero moonwalk) and lifted paws step backward.
             double signedRate=rate*Math.Max(-1.0,Math.Min(1.0,fwdDot*1.35));

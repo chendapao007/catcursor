@@ -9,11 +9,18 @@ namespace CatCursorLite
     {
         const int Channels=47, Roll=3, Spin=4, Tug=5;
         const int TailBase=28, TailTip=40;
-        const double RollSeconds=.30, RollBlend=.035;
+        const double RollSeconds=.30, RollBlend=.062;
         const double StunCooldown=30, WheelWindow=10;
         const int WheelUnit=120, DizzyTurns=20;
-        Joint[][] actions=new Joint[Tug+16][];
+        Joint[][] actions;
         public float Lift, Stars, Dizzy;
+        public float RollFx { get; private set; }
+        public float RollFxTurnU { get; private set; }
+        public float RollFxAngle { get { return (float)rollYaw; } }
+        public int RollFxDir { get { return rollDirection >= 0 ? 1 : -1; } }
+        public float RollFxWeight { get { return rollVisWeight; } }
+        float rollVisWeight;
+        Rectangle lastStepBounds;
         public double Time { get { return clock; } }
         public int Hits { get; private set; }
         public bool Stunned { get { return stunned>0; } }
@@ -21,7 +28,7 @@ namespace CatCursorLite
         public bool EdgeHolding { get { return edge!=0; } }
         public double Rotation { get { return rotation; } }
         public bool Busy { get { return Stunned || dodging>0 || contact>0 || rolling>0 || Meow>0 || Impact>0 ||
-            taps.Count>0 || striking || edge!=0 || iconHold || iconDrag || iconTumble>0 || returning>0 || WindowPerched; } }
+            taps.Count>0 || striking || edge!=0 || iconHold || iconDrag || iconTumble>0 || returning>0 || WindowPerched || typingAvoiding || HandoffActive; } }
 
         static Joint[] ReadClip(BinaryReader b)
         {
@@ -41,6 +48,10 @@ namespace CatCursorLite
         // Actions are non-looping, including the exact start and end poses.
         Joint Apply(int clip,double u,double angle,float weight)
         {
+            if(clip==Roll && breed.Kind!=AnimalKind.Cat) {
+                AnimalRoll(u,angle,weight);
+                return new Joint();
+            }
             var a=actions[clip];
             double f=Math.Max(0,Math.Min(1,u))*(a.Length/Channels-1);
             int lo=(int)f*Channels,hi=Math.Min(lo+Channels,a.Length-Channels);
@@ -104,6 +115,7 @@ namespace CatCursorLite
 
         public void Reset()
         {
+            CancelHandoff();
             ClearLife();
             ClearFeedback();
             ClearMomentum();
@@ -118,6 +130,7 @@ namespace CatCursorLite
             // Monitor changes discard the gesture, not immunity.
             ClearGestures();
             Lift=Dizzy=Stars=0;
+            RollFx=RollFxTurnU=rollVisWeight=0;
             GazeX=GazeY=EarTurn=0;
             neckYaw=neckPitch=0;
             hasSmoothTail=false;
@@ -136,8 +149,21 @@ namespace CatCursorLite
 
         public void Press(string button,Point at,double now,int resize,IconHitInfo iconHit)
         {
+            Press(button,at,now,resize,iconHit,false);
+        }
+
+        public void Press(string button,Point at,double now,int resize,IconHitInfo iconHit,bool onWindowCaption)
+        {
+            Press(button,at,now,resize,iconHit,onWindowCaption,new WindowEdgeInfo());
+        }
+
+        public void Press(string button,Point at,double now,int resize,IconHitInfo iconHit,bool onWindowCaption,WindowEdgeInfo neighborWindow)
+        {
+            if(HandoffActive && handoffAge>.14) CancelHandoff();
+            if(HandlePerchPress(button,at,resize,iconHit.Hit,onWindowCaption,neighborWindow)) return;
             InterruptLife();
             if(WindowPerched) CancelWindowPerchImmediate();
+            if(typingAvoiding) CancelTypingAvoid();
             if(rolling>0) AdvanceRoll(now);
             if(Stunned || Pulling || iconDrag) return;
             // Grabbing a desktop icon must never be silently dropped just because the cat
@@ -171,6 +197,7 @@ namespace CatCursorLite
 
         public void Release(Point at,double now)
         {
+            ReleasePerchHold();
             if(ReleaseIconHold(at,now)) return;
             if(edge==0) return;
             edge=0;
@@ -202,6 +229,9 @@ namespace CatCursorLite
         void Stun(double now)
         {
             immuneUntil=now+StunCooldown;
+            CancelHandoff();
+            if(WindowPerched) CancelWindowPerchImmediate();
+            if(typingAvoiding) CancelTypingAvoid();
             ClearGestures();
             ClearLife();
             stunned=3.6;
@@ -234,9 +264,18 @@ namespace CatCursorLite
 
         public void Scroll(int delta,double now)
         {
+            Scroll(delta,now,previous);
+        }
+
+        public void Scroll(int delta,double now,Point at)
+        {
+            if(delta==0) return;
+            if(HandoffActive && handoffAge>.14) CancelHandoff();
+            if(WindowPerched && HandlePerchScroll(delta,at)) return;
             InterruptLife();
             if(WindowPerched) CancelWindowPerchImmediate();
-            if(Stunned || edge!=0 || iconHold || iconDrag || iconTumble>0 || dodging>0 || delta==0) return;
+            if(typingAvoiding) CancelTypingAvoid();
+            if(Stunned || edge!=0 || iconHold || iconDrag || iconTumble>0 || dodging>0) return;
             if(rolling>0) AdvanceRoll(now);
             if(Stunned) return;
             // Normalize fractional and coalesced Windows wheel packets.
@@ -415,14 +454,19 @@ namespace CatCursorLite
                 fromStride=!repeat && moveWeight>.01 && Math.Abs(AngleDelta(strikeYaw,yaw))<1.2;
                 if(repeat || fromStride) Array.Copy(J,launchPose,J.Length);
                 strike=taps.Dequeue();
-                // Correct only the offset at contact. Projecting the raised
-                // toe onto the ground during windup throws it forward in depth.
-                var clip=actions[strike.Paw];
-                int frame=(int)Math.Round((clip.Length/Channels-1)*.4)*Channels;
-                Joint toe=strike.Paw==2?(clip[frame+43]+clip[frame+44])*.5f:clip[frame+43+strike.Paw];
-                float c=(float)Math.Cos(strikeYaw),s=(float)Math.Sin(strikeYaw);
-                landingAnchor=Rotate(new Joint(0,4.4f,48.28f),c,s);
-                landingCorrection=landingAnchor-Rotate(toe,c,s);
+                if(breed.Kind!=AnimalKind.Cat) {
+                    landingAnchor=Twist(AnimalContact(),strikeYaw);
+                    landingCorrection=new Joint();
+                } else {
+                    // Correct only the offset at contact. Projecting the raised
+                    // toe onto the ground during windup throws it forward in depth.
+                    var clip=actions[strike.Paw];
+                    int frame=(int)Math.Round((clip.Length/Channels-1)*.4)*Channels;
+                    Joint toe=strike.Paw==2?(clip[frame+43]+clip[frame+44])*.5f:clip[frame+43+strike.Paw];
+                    float c=(float)Math.Cos(strikeYaw),s=(float)Math.Sin(strikeYaw);
+                    landingAnchor=Rotate(new Joint(0,4.4f,48.28f),c,s);
+                    landingCorrection=landingAnchor-Rotate(toe,c,s);
+                }
                 // Leave time for a visible lift even after a long approach.
                 strike.When=Math.Max(strike.When,now-.05);
                 launchX=X; launchY=Y; launchYaw=yaw;
@@ -448,7 +492,9 @@ namespace CatCursorLite
             Pose(clock/4,phase,yaw,0,0);
             Joint pelvis=J[0];
             float lift=(float)Smooth(age/.064);
-            Apply(strike.Paw,u,strikeYaw,repeat || fromStride?1:lift);
+            float strength=repeat || fromStride?1:lift;
+            if(breed.Kind==AnimalKind.Cat) Apply(strike.Paw,u,strikeYaw,strength);
+            else AnimalStrike(strike.Paw,u,strength);
             if((repeat || fromStride) && u<.4) {
                 // Carry the running pose into the lift. In a rapid series
                 // keep the shoulders low across successive contacts.
@@ -521,27 +567,32 @@ namespace CatCursorLite
         public void Step(Point p,double now,double dt,double scale,Rectangle bounds,bool onCat)
         {
             lastScale=scale;
+            lastStepBounds=bounds;
             if(ToyActive && p==ToyPoint) previous=p;
             double dx=observed?(p.X-previous.X)/scale:0,dy=observed?(p.Y-previous.Y)/scale:0;
             UpdateMood(dt,Length(dx,dy));
             if(dx!=0 || dy!=0) PointerMoved();
             previous=p; observed=true;
             Lift=Dizzy=Stars=0;
+            RollFx=RollFxTurnU=rollVisWeight=0;
             petUpdatedThisFrame=petSuppressedThisFrame=false;
             cooldown=Math.Max(0,cooldown-dt);
             bool wasCircling=arcHold>0;
             double cursorSpeed=Length(dx,dy)/Math.Max(.001,dt);
             bool pettableTouch=CanPet && (petActive || (onCat && cursorSpeed<=520));
-            if(!Stunned && !InputHeld && !pettableTouch && edge==0 && !iconHold && !iconDrag && iconTumble<=0 && rolling==0 && dodging<=0 && !striking && taps.Count==0)
+            bool gestureBlocked=Stunned || InputHeld || pettableTouch || edge!=0 || iconHold || iconDrag || iconTumble>0 || rolling>0 || WindowPerched || HandoffActive || typingAvoiding || FullscreenQuiet;
+            if(!gestureBlocked && dodging<=0 && !striking && taps.Count==0)
                 TrackArc(dx,dy,dt);
             else ClearArc();
-            if(now>=immuneUntil && !Stunned && !InputHeld && !pettableTouch && edge==0 && !iconHold && !iconDrag && iconTumble<=0 && rolling==0) WatchSwings(p,dx,dy,dt,now,scale);
+            if(now>=immuneUntil && !gestureBlocked) WatchSwings(p,dx,dy,dt,now,scale);
             else if(swinging || orbitAngle!=0) ClearPointerGesture();
             if(Stunned) {
                 ClearFeedback();
                 iconHold=iconDrag=false;
-                clock+=dt; Pose(clock/4,0,yaw,0,0);
-                Apply(Spin,1-stunned/3.6,Math.Atan2(Math.Sin(yaw),Math.Cos(yaw))*Smooth((stunned-3.2)/.4),1);
+                clock+=dt; Pose(clock/4,0,breed.Kind==AnimalKind.Cat?yaw:0,0,0);
+                double spinYaw=Math.Atan2(Math.Sin(yaw),Math.Cos(yaw))*Smooth((stunned-3.2)/.4);
+                if(breed.Kind==AnimalKind.Cat) Apply(Spin,1-stunned/3.6,spinYaw,1);
+                else AnimalDizzy(1-stunned/3.6,spinYaw);
                 stunned=Math.Max(0,stunned-dt);
                 if(stunned==0) { cooldown=.32; yaw=0; hasSmoothTail=false; ResetStride(); }
                 UpdateLiveliness(p,now,dt,scale);
@@ -549,7 +600,11 @@ namespace CatCursorLite
             }
             UpdateFeedback(now);
             UpdateExcitement(now,dt);
+            UpdateTypingKeyWindow(p,dt,scale);
+            if(StepBreedHandoff(p,now,dt,scale,bounds)) return;
             if(StepWindowPerch(p,now,dt,scale,bounds,onCat,dx,dy)) return;
+            if(StepTypingAvoid(p,now,dt,scale,bounds,dx,dy)) return;
+            if(StepFullscreenQuiet(p,now,dt,scale,bounds,dx,dy)) return;
             if(IdleStep(p,now,dt,scale,bounds,onCat,dx,dy)) {
                 SyncSmoothTail();
                 UpdateLiveliness(p,now,dt,scale);
@@ -632,7 +687,10 @@ namespace CatCursorLite
             } else if(striking || inReach) {
                 clock+=dt;
                 Strike(now,dt,scale,bounds);
-            } else Follow(target.X,target.Y,dt,scale,bounds);
+            } else {
+                Follow(target.X,target.Y,dt,scale,bounds);
+                ApplyHoverTypingCompanion(dt);
+            }
             if(returning>0) {
                 returning=Math.Max(0,returning-dt);
                 float w=(float)Smooth(returning/.105);
@@ -644,13 +702,19 @@ namespace CatCursorLite
                 Open+=(outgoingOpen-Open)*w;
                 Expression=Joint.Mix(Expression,outgoingExpression,w);
             }
-            // Blend onto the departing seat or stride so its longer recovery
-            // never masks the first revolution of a double roll.
+            // Blend onto the departing seat or stride with a smooth in-place parabolic hop arc
+            // and motion-arc telemetry (no positional drift) while preserving exact rotation & dizzy timing.
             if(rolling>0) {
                 AdvanceRoll(now);
                 lastRollFrame=now;
                 float weight=(float)(Smooth((now-rollStart)/RollBlend)*Smooth(rolling/RollBlend));
-                Apply(Roll,rotation-Math.Floor(rotation),rollYaw,weight);
+                double turnU=rotation-Math.Floor(rotation);
+                double arc=Math.Max(0,Math.Sin(Math.PI*turnU));
+                Lift=Math.Max(Lift,(float)(14.5*Math.Pow(arc,.82)*weight));
+                RollFx=(float)(Math.Pow(arc,.75)*weight);
+                RollFxTurnU=(float)turnU;
+                rollVisWeight=weight;
+                Apply(Roll,turnU,rollYaw,weight);
             }
             // The body can resume pursuit immediately. Let the tip catch up
             // over a longer arc, even if the pointer reversed on impact.

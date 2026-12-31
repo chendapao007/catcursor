@@ -37,6 +37,8 @@ namespace CatCursorLite
         public static extern uint GetDpiForWindow(IntPtr hwnd);
         [DllImport("user32.dll")]
         public static extern int GetWindowLong(IntPtr hwnd, int nIndex);
+        [DllImport("user32.dll")]
+        public static extern int SetWindowLong(IntPtr hwnd, int nIndex, int dwNewLong);
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
         [DllImport("user32.dll")]
@@ -288,6 +290,28 @@ namespace CatCursorLite
             public IntPtr device, wParam;
         }
 
+        [StructLayout(LayoutKind.Explicit)]
+        internal struct RawInputPacket
+        {
+            [FieldOffset(0)] public Header header;
+            // RAWMOUSE at offset 24 (x64 header = 24 bytes; x86 = 16, guard below uses Marshal.OffsetOf).
+            [FieldOffset(24)] public ushort flags;
+            [FieldOffset(26)] public ushort padding;
+            [FieldOffset(28)] public ushort buttons;
+            [FieldOffset(30)] public ushort data;
+            [FieldOffset(32)] public uint rawButtons;
+            [FieldOffset(36)] public int dx;
+            [FieldOffset(40)] public int dy;
+            [FieldOffset(44)] public uint extra;
+            // RAWKEYBOARD union at offset 24.
+            [FieldOffset(24)] public ushort kbMakeCode;
+            [FieldOffset(26)] public ushort kbFlags;
+            [FieldOffset(28)] public ushort kbReserved;
+            [FieldOffset(30)] public ushort kbVKey;
+            [FieldOffset(32)] public uint kbMessage;
+            [FieldOffset(36)] public uint kbExtra;
+        }
+
         [StructLayout(LayoutKind.Sequential)]
         internal struct Packet
         {
@@ -301,29 +325,54 @@ namespace CatCursorLite
 
         static readonly uint headerSize = (uint)Marshal.SizeOf(typeof(Header));
         static readonly uint packetSize = (uint)Marshal.SizeOf(typeof(Packet));
+        static readonly uint rawPacketSize = (uint)Marshal.SizeOf(typeof(RawInputPacket));
+        static readonly uint keyPacketSize = headerSize + 16;
 
         [DllImport("user32.dll", SetLastError = true)]
-        static extern bool RegisterRawInputDevices(ref Device device, uint count, uint size);
+        static extern bool RegisterRawInputDevices([In] Device[] devices, uint count, uint size);
         [DllImport("user32.dll")]
-        static extern uint GetRawInputData(IntPtr input, uint command, out Packet packet, ref uint size, uint header);
+        static extern uint GetRawInputData(IntPtr input, uint command, out RawInputPacket packet, ref uint size, uint header);
 
         public event Action<string> ButtonDown;
         public event Action Motion;
         public event Action<string> ButtonUp;
         public event Action<int> Wheel;
         public event Action<int> HWheel;
+        public event Action<ushort, ushort, bool> KeyDown;
+        public event Action<ushort, ushort, bool> KeyUp;
 
-        bool Register(uint flags, IntPtr target)
+        bool keyboardRegistered;
+
+        bool Register(uint flags, IntPtr target, bool includeKeyboard)
         {
-            Device mouse = new Device { page = 1, usage = 2, flags = flags, target = target };
-            return RegisterRawInputDevices(ref mouse, 1, (uint)Marshal.SizeOf(typeof(Device)));
+            uint devSize = (uint)Marshal.SizeOf(typeof(Device));
+            if (includeKeyboard)
+            {
+                Device[] both = new Device[]
+                {
+                    new Device { page = 1, usage = 2, flags = flags, target = target },
+                    new Device { page = 1, usage = 6, flags = flags, target = target }
+                };
+                return RegisterRawInputDevices(both, 2, devSize);
+            }
+            Device[] mouse = new Device[]
+            {
+                new Device { page = 1, usage = 2, flags = flags, target = target }
+            };
+            return RegisterRawInputDevices(mouse, 1, devSize);
         }
 
         public void Start()
         {
             if (Handle != IntPtr.Zero) return;
             CreateHandle(new CreateParams { Parent = new IntPtr(-3) }); // HWND_MESSAGE
-            if (!Register(RIDEV_INPUTSINK, Handle))
+            if (Register(RIDEV_INPUTSINK, Handle, true))
+            {
+                keyboardRegistered = true;
+                return;
+            }
+            keyboardRegistered = false;
+            if (!Register(RIDEV_INPUTSINK, Handle, false))
             {
                 int error = Marshal.GetLastWin32Error();
                 DestroyHandle();
@@ -333,15 +382,34 @@ namespace CatCursorLite
 
         protected override void WndProc(ref Message m)
         {
-            Packet p = new Packet();
-            uint size = packetSize;
-            bool mouse = m.Msg == WM_INPUT &&
-                GetRawInputData(m.LParam, RID_INPUT, out p, ref size, headerSize) == packetSize &&
-                p.header.type == 0;
+            RawInputPacket p = new RawInputPacket();
+            uint size = rawPacketSize;
+            uint got = 0;
+            bool hasInput = m.Msg == WM_INPUT &&
+                (got = GetRawInputData(m.LParam, RID_INPUT, out p, ref size, headerSize)) != unchecked((uint)-1) &&
+                got > 0;
             base.WndProc(ref m); // DefWindowProc handles foreground input cleanup.
-            if (!mouse) return;
-            if ((p.dx != 0 || p.dy != 0) && Motion != null) Motion();
-            if (p.buttons != 0) Dispatch(p.buttons, p.data);
+            if (!hasInput) return;
+            if (p.header.type == 0 && got >= packetSize)
+            {
+                if ((p.dx != 0 || p.dy != 0) && Motion != null) Motion();
+                if (p.buttons != 0) Dispatch(p.buttons, p.data);
+            }
+            else if (p.header.type == 1 && got >= keyPacketSize)
+            {
+                // Ignore synthetic 0xFF prefix packets. Never log or store typed characters.
+                if (p.kbVKey == 0xFF) return;
+                bool isUp = (p.kbFlags & 0x01) != 0; // RI_KEY_BREAK
+                bool isE0 = (p.kbFlags & 0x02) != 0; // RI_KEY_E0
+                if (isUp)
+                {
+                    if (KeyUp != null) KeyUp(p.kbVKey, p.kbMakeCode, isE0);
+                }
+                else
+                {
+                    if (KeyDown != null) KeyDown(p.kbVKey, p.kbMakeCode, isE0);
+                }
+            }
         }
 
         internal void Dispatch(ushort buttons, ushort data)
@@ -367,7 +435,8 @@ namespace CatCursorLite
         public void Stop()
         {
             if (Handle == IntPtr.Zero) return;
-            Register(RIDEV_REMOVE, IntPtr.Zero);
+            Register(RIDEV_REMOVE, IntPtr.Zero, keyboardRegistered);
+            keyboardRegistered = false;
             DestroyHandle();
         }
 

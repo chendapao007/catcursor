@@ -14,6 +14,337 @@ namespace CatCursorLite
             if(!ok) throw new InvalidDataException(detail);
         }
 
+        public void VerifyAnimalGait()
+        {
+            const int frames=96;
+            Joint[] previous=new Joint[4];
+            for(int gait=1;gait<=2;gait++) {
+                float step=(float)AnimalStride(gait-1)/frames;
+                for(int direction=0;direction<8;direction++) {
+                    double angle=direction*Math.PI/4;
+                    Joint travel=Twist(new Joint(0,0,step),angle);
+                    int contacts=0,flight=0;
+                    for(int frame=0;frame<=frames;frame++) {
+                        Clip(gait,frame/(double)frames,angle);
+                        Joint expression;
+                        Joint[] pose=FacePose(out expression);
+                        bool airborne=true;
+                        for(int leg=0;leg<4;leg++) {
+                            Joint foot=pose[11+leg*5];
+                            float ground=AnimalStand(leg).Y;
+                            Check(foot.Y>=ground-.001f && foot.Length<100,"Invalid paw "+BreedKey);
+                            if(foot.Y<=ground+.0001f) {
+                                airborne=false;
+                                if(frame>0 && previous[leg].Y<=ground+.0001f) {
+                                    Check((foot-previous[leg]+travel).Length<.03f,"Stance slide "+BreedKey);
+                                    contacts++;
+                                }
+                            }
+                            if(breed.Kind==AnimalKind.Rabbit && leg%2==1)
+                                Check(Math.Abs(foot.Y-previous[leg-1].Y)<.001f,"Unpaired bound");
+                            previous[leg]=foot;
+                        }
+                        if(airborne) flight++;
+                        for(int k=TailBase+1;k<=TailTip;k++)
+                            Check(Math.Abs((pose[k]-pose[k-1]).Length-breed.TailLength/12)<.01f,
+                                "Tail joint length "+BreedKey);
+                    }
+                    Check(contacts>60,"Insufficient stance "+BreedKey);
+                    if(breed.Kind==AnimalKind.Rabbit) Check(flight>20,"Missing flight");
+                }
+            }
+        }
+
+        public void SampleAnimalAction(string name,double u,double time)
+        {
+            clock=time;
+            LifeFx=new Joint();
+            if(name=="roll") {
+                Pose(clock/4,0,0,0,0);
+                Apply(Roll,u,0,1);
+            } else DailyPose(name,u,1);
+        }
+
+        public Joint PreviewIndependent(int scene,double seconds)
+        {
+            clock=seconds;
+            LifeFx=new Joint();
+            double u=seconds/3.5;
+            if(scene<2) {
+                string action=scene==0?"purr360":"rubRight";
+                SampleAnimalAction(action,Math.Min(1,seconds/ActionSeconds(action)),seconds);
+            } else if(scene==2) {
+                batDirection=u<.5?1:-1;
+                batClip=u<.5?"bat1_0":"bat-1_1";
+                yaw=batDirection*1.25;
+                Pose(clock/4,0,yaw,0,0);
+                double t=(seconds%1.75-.15)/ActionSeconds(batClip);
+                AnimalBat(t<=1?t:1-Smooth((t-1)/1.4));
+                Joint target=BatTarget();
+                double flight=Bound((t-1)*ActionSeconds(batClip),0,1);
+                return target+new Joint((float)(batDirection*flight*106),(float)(50*Math.Abs(Math.Sin(6*flight))*(1-flight)),0);
+            } else if(scene==3) {
+                Joint anchor,expr;
+                float open;
+                yaw=CarryYaw(0);
+                SampleCarry(0,.8,.55,seconds/(.44*MotionTempo)%1,J,out anchor,out open,out expr);
+                Expression=expr; Open=open;
+                return anchor;
+            } else {
+                yaw=1.48*Math.Cos(u*2*Math.PI);
+                SampleCenteredSeat(seconds/ActionSeconds("sit"),yaw);
+            }
+            return new Joint();
+        }
+
+        public void PreviewDizzy(double time)
+        {
+            if(time==0) Stun(0);
+            Step(new Point(800,625),time,1.0/30,1,new Rectangle(0,0,1600,1200),false);
+        }
+
+        public void VerifyAnimalActions()
+        {
+            Joint[] last=new Joint[J.Length];
+            bool first=true;
+            foreach(string action in new[]{"lieDown","sleepSide","sleepBack","wake","wash","stretch","roll"}) {
+                for(int frame=0;frame<=96;frame++) {
+                    double u=frame/96.0;
+                    SampleAnimalAction(action,u,u*4);
+                    Joint expression;
+                    Joint[] pose=FacePose(out expression);
+                    if(!first && frame==0 && action!="roll")
+                        for(int k=0;k<28;k++)
+                            Check((pose[k]-last[k]).Length<.1f,"Rest seam "+BreedKey+" "+action+" "+k);
+                    if(action.StartsWith("sleep")) Check(Open==0,"Sleeping eyes "+BreedKey);
+                    for(int k=0;k<pose.Length;k++) {
+                        Check(pose[k].Length<150,"Invalid action "+BreedKey);
+                        if(frame>0 && k<28)
+                            Check((pose[k]-last[k]).Length<9,"Action jump "+action+" "+BreedKey+" "+k);
+                    }
+                    for(int k=TailBase+1;k<=TailTip;k++)
+                        Check(Math.Abs((pose[k]-pose[k-1]).Length-breed.TailLength/12)<.01f,"Action tail "+BreedKey);
+                    if(action=="roll" && frame==48) Check(pose[6].Y<-.7f,"Incomplete roll "+BreedKey);
+                    Array.Copy(pose,last,pose.Length);
+                    first=false;
+                }
+            }
+        }
+
+        // Use only on a disposable, single-breed verification instance.
+        public void VerifyIndependentMotion()
+        {
+            Check(breed.Kind!=AnimalKind.Cat,"Animal isolation requires a non-cat");
+            clips.Clear();
+            actions=null;
+            lengths=null;
+            Array.Clear(keys,0,keys.Length);
+            Array.Clear(tails,0,tails.Length);
+            VerifyAnimalGait();
+            var area=new Rectangle(0,0,2560,1440);
+            foreach(double scale in new[]{.72,1.0,1.85})
+                foreach(int x in new[]{16,2544})
+                    foreach(int y in new[]{18,680}) {
+                        Reset(); X=900; Y=720;
+                        Point p=new Point(x,y);
+                        PrepareBat(p,scale,area);
+                        for(int f=0;f<160 && activity!=Activity.Flight;f++) {
+                            elapsed+=1.0/60;
+                            PlayStep(p,f/60.0,1.0/60,scale,area);
+                        }
+                        Joint paw=J[batDirection>0?16:11];
+                        Check(activity==Activity.Flight && Length(X+scale*paw.X-x,Y+scale*Project(paw)-y)<.01,
+                            "Missed yarn "+BreedKey);
+                    }
+            Reset();
+            var dest=new Joint[J.Length];
+            for(int d=0;d<8;d++) {
+                Joint first=new Joint();
+                for(int f=0;f<=60;f++) {
+                    Joint anchor,expr;
+                    float open;
+                    SampleCarry(d,.85,.7,f/60.0,dest,out anchor,out open,out expr);
+                    Check((anchor-(dest[11]+dest[16])*.5f).Length<.001,"Carry contact "+BreedKey);
+                    if(f==0) first=dest[21];
+                    if(f==15) Check((first-dest[21]).Length>1,"Frozen carry "+BreedKey);
+                    if(f==60) Check((first-dest[21]).Length<.01,"Carry loop "+BreedKey);
+                    double angle=d*Math.PI/4;
+                    SampleCenteredSeat(f/60.0,angle);
+                    Check(Math.Abs(AngleDelta(angle,Math.Atan2(J[7].X,J[7].Z)))<.001,"Seat heading "+BreedKey);
+                }
+            }
+            for(int f=0;f<=60;f++) {
+                double progress=f/60.0;
+                BuildFelineCrouchPose(.85,(float)progress);
+                Check(Math.Abs(J[11].Y-AnimalStand(0).Y)<.01,"Jump crouch foot slide "+BreedKey);
+                BuildFelineAirborneLeapPose(.85,progress);
+                if(f==30) Check(J[21].Y>AnimalStand(2).Y+3,"Missing hind tuck "+BreedKey);
+            }
+            foreach(string suffix in new[]{"","Low"}) {
+                DailyPose("rub"+suffix,.45,1);
+                Joint left=J[4];
+                DailyPose("rubRight"+suffix,.45,1);
+                Check(left.X<-1 && Math.Abs(left.X+J[4].X)<.01,"Rub symmetry "+BreedKey);
+            }
+            Reset();
+        }
+
+        public void VerifyAnimalInteractions()
+        {
+            var area=new Rectangle(0,0,2560,1440);
+            VerifyTugChanges(area);
+            foreach(string name in new[]{"rub","rubRight","rubLow","rubRightLow","loading","meow","talk","yawn","tilt","loaf","knead","hunt","pounce","chase","belly","dream","purr360"}) {
+                Reset();
+                Joint initial=new Joint();
+                float motionRange=0;
+                for(int frame=0;frame<=120;frame++) {
+                    SampleAnimalAction(name,frame/120.0,frame/30.0);
+                    Joint expression;
+                    var pose=FacePose(out expression);
+                    for(int k=0;k<pose.Length;k++)
+                        Check(pose[k].Length<160,"Invalid joint "+name+" "+BreedKey);
+                    if(frame==0) initial=pose[4];
+                    motionRange=Math.Max(motionRange,(pose[4]-initial).Length);
+                }
+                Check(motionRange>.25f,"Static daily pose "+name+" "+BreedKey);
+            }
+            const double dt=1.0/60;
+            for(int direction=0;direction<8;direction++) {
+                Reset(); X=860; Y=630;
+                Point p=new Point(900,650);
+                Step(p,0,dt,1,area,false);
+                Press("L",p,0,17);
+                for(int i=1;i<=72;i++) {
+                    int target=i<=36?direction:(direction+4)%8;
+                    double a=target*Math.PI/4;
+                    p.Offset((int)Math.Round(9*Math.Cos(a)),(int)Math.Round(9*Math.Sin(a)));
+                    Step(p,i*dt,dt,1,area,false);
+                    Joint ex; Joint[] dp=FacePose(out ex);
+                    if(i==34 || i==70) {
+                        Joint center=(dp[11]+dp[16])*.5f;
+                        Check(sector==target && Length(X+center.X-p.X,Y+Project(center)-p.Y)<.1,
+                              "Grip drift "+BreedKey+" sector "+direction);
+                    }
+                    for(int k=0;k<dp.Length;k++) Check(dp[k].Length<155,"Invalid grip "+BreedKey);
+                }
+                Release(p,72*dt);
+                Check(recoil,"Missing recoil "+BreedKey);
+                for(int i=73;i<=108;i++) Step(p,i*dt,dt,1,area,false);
+                Check(!recoil && !Pulling && returning==0,"Grip stuck "+BreedKey);
+            }
+            Reset(); X=800; Y=640;
+            Point point=new Point(800,660);
+            Step(point,0,dt,1,area,false);
+            RequestAnimalAction("purr360");
+            bool seen=false;
+            for(int i=1;i<=300;i++) {
+                Step(point,i*dt,dt,1,area,false);
+                if(activity==Activity.Daily && daily=="purr360") {
+                    if(breed.Kind==AnimalKind.Hamster) seen|=J[11].Y>30;
+                    else if(breed.Kind==AnimalKind.Rabbit) seen|=J[21].Y>14;
+                    else seen|=J[7].Z<-.5f;
+                }
+            }
+            Check(seen,"Missing signature action "+BreedKey);
+            // Repeated circles should return to the same head direction.
+            Reset(); X=800; Y=600;
+            Point dragAt=new Point(820,610);
+            Step(dragAt,0,dt,1,area,false);
+            Press("L",dragAt,0,17);
+            Joint firstHeading=new Joint();
+            for(int i=0;i<25;i++) {
+                double a=(i%8)*Math.PI/4;
+                for(int f=1;f<=18;f++) {
+                    dragAt.Offset((int)Math.Round(9*Math.Cos(a)),(int)Math.Round(9*Math.Sin(a)));
+                    Step(dragAt,(18*i+f)*dt,dt,1,area,false);
+                }
+                if(i==0) firstHeading=J[7].Unit;
+                if(i%8==0) Check(Dot(firstHeading,J[7].Unit)>.95,"Grip neck drift "+BreedKey);
+            }
+            Release(dragAt,7.51);
+            Reset(); X=800; Y=640;
+            Stun(6);
+            bool stars=false;
+            for(int n=0;n<238;n++) {
+                Step(point,6+n*dt,dt,1,area,false);
+                stars|=Dizzy>.9f && Stars>.9f;
+                Joint ex; var dp=FacePose(out ex);
+                for(int k=0;k<dp.Length;k++) Check(dp[k].Length<155,"Invalid spin "+BreedKey);
+            }
+            Check(stars && !Stunned && Stars<.01f,"No dizzy recovery "+BreedKey);
+        }
+
+        public void VerifyAnimalStrikes()
+        {
+            var area=new Rectangle(0,0,1920,1080);
+            VerifyMovingTaps(new Rectangle(0,0,2560,1440));
+            // Isolate the paw motion from the approach and the camera turn.
+            for(int paw=0;paw<3;paw++) {
+                yaw=.83;
+                Pose(0,0,yaw,0,0);
+                Joint[] stand=(Joint[])J.Clone();
+                AnimalStrike(paw,.18,1);
+                for(int leg=0;leg<4;leg++) {
+                    int k=11+leg*5;
+                    if(leg<2 && (paw==leg || paw==2))
+                        Check(J[k].Y>stand[k].Y+8,"Missing paw lift "+BreedKey);
+                    else Check((J[k]-stand[k]).Length<.001f,"Supporting paw drift "+BreedKey);
+                }
+                Pose(0,0,yaw,0,0);
+                AnimalStrike(paw,1,1);
+                for(int i=0;i<28;i++)
+                    Check((J[i]-stand[i]).Length<.001f,"Paw recovery seam "+BreedKey);
+            }
+            string[] buttons={"L","R","M"};
+            foreach(int hz in new[]{30,60,120}) for(int d=0;d<8;d++) {
+                double angle=d*Math.PI/4,dt=1.0/hz,scale=d%2==0?1:1.65;
+                Point point=new Point(960,540);
+                Reset();
+                X=point.X-56*Math.Sin(angle)*scale;
+                Y=point.Y-(56*CameraSin*Math.Cos(angle)-4)*scale;
+                int prior=Hits;
+                for(int frame=1;frame<=hz;frame++) {
+                    int index=(frame-1)/(hz/10);
+                    if(index<3 && (frame-1)%(hz/10)==0)
+                        Press(buttons[index],point,(frame-1)*dt,0);
+                    int before=Hits;
+                    Step(point,frame*dt,dt,scale,area,false);
+                    Joint expression;
+                    Joint[] p=FacePose(out expression);
+                    if(before==Hits) continue;
+                    int paw=before-prior;
+                    Joint spot=paw==0?p[11]:paw==1?p[16]:(p[11]+p[16])*.5f;
+                    double error=Length(X+spot.X*scale-point.X,Y+Project(spot)*scale-point.Y);
+                    Check(paw==strike.Paw && error<.05 && ImpactPoint==point,
+                        "Missed paw contact "+BreedKey+" "+paw+" "+error);
+                    if(paw==2) Check((p[11]-p[16]).Length>=breed.PawR*2,"Overlapping paws "+BreedKey);
+                }
+                Check(Hits==prior+3 && !striking,"Incomplete strike recovery "+BreedKey);
+            }
+        }
+
+        public void VerifyAnimalChase()
+        {
+            var area=new Rectangle(0,0,1600,1000);
+            Reset(); X=640; Y=480;
+            const double dt=1.0/60;
+            double farthest=0;
+            for(int i=0;i<300;i++) {
+                Point target=i<75?new Point(1050,480):i<140?new Point(1010,220):
+                    i<210?new Point(440,650):new Point(720,560);
+                Step(target,(i+1)*dt,dt,1,area,false);
+                farthest=Math.Max(farthest,X);
+                Joint expression;
+                Joint[] pose=FacePose(out expression);
+                for(int k=0;k<pose.Length;k++)
+                    Check(pose[k].Length<200,"Invalid chase joint "+BreedKey);
+                for(int k=TailBase+1;k<=TailTip;k++)
+                    Check(Math.Abs((pose[k]-pose[k-1]).Length-breed.TailLength/12)<.01f,
+                        "Invalid chase tail "+BreedKey);
+            }
+            Check(farthest>900 && Math.Abs(X-720)<120 && Math.Abs(Y-560)<120,"Chase failed "+BreedKey);
+        }
+
         void VerifyGaze(Rectangle area,Renderer renderer)
         {
             // Project the displayed head and eye rotation back to the screen.
@@ -1618,7 +1949,7 @@ namespace CatCursorLite
                         for(int leg=0;leg<4;leg++)
                             Check((disp[11+leg*5]-J[11+leg*5]).Length<.001f,"Planted foot slid during idle for "+b.Key);
                         for(int k=TailBase+1;k<=TailTip;k++)
-                            Check(Math.Abs((disp[k]-disp[k-1]).Length-(b.Kind==AnimalKind.Cat?(J[k]-J[k-1]).Length:b.TailLength/12))<.01f,"Tail bone stretched for "+b.Key);
+                            Check(Math.Abs((disp[k]-disp[k-1]).Length-(J[k]-J[k-1]).Length)<.01f,"Tail bone stretched for "+b.Key);
                         if(i==45) {
                             headY[b.Key]=disp[4].Y;
                             tailY[b.Key]=disp[TailTip].Y;
@@ -1662,7 +1993,7 @@ namespace CatCursorLite
                         Step(target,now+=dt,dt,1,area,false);
                         Joint expr; var disp=FacePose(out expr);
                         for(int k=TailBase+1;k<=TailTip;k++)
-                            Check(Math.Abs((disp[k]-disp[k-1]).Length-(b.Kind==AnimalKind.Cat?(J[k]-J[k-1]).Length:b.TailLength/12))<.01f,"Tail stretched in turn for "+b.Key);
+                            Check(Math.Abs((disp[k]-disp[k-1]).Length-(J[k]-J[k-1]).Length)<.01f,"Tail stretched in turn for "+b.Key);
                         if(Math.Abs(BioBankAngle)>maxB) maxB=Math.Abs(BioBankAngle);
                         if(Math.Abs(yawRate)>.8 && BioBankAngle*yawRate<0) sawInwardBank=true;
                         if(i==28 && (b.Key=="silver" || b.Key=="orange" || b.Key=="siamese" || b.Key=="ragdoll")) {
@@ -1877,6 +2208,21 @@ namespace CatCursorLite
             Check(ControlProbe.Classify(0,null,CatCursor.Text)==ControlKind.Input,"IBEAM cursor fallback failed");
             Check(ControlProbe.Classify(0,null,CatCursor.Link)==ControlKind.Link,"HAND cursor fallback failed");
             Check(ControlProbe.Classify(0,null,CatCursor.Arrow)==ControlKind.None,"Arrow cursor misclassified");
+            Check(ControlProbe.Classify(50020,"Chrome_RenderWidgetHostHWND",CatCursor.Text,false,false)==ControlKind.None,
+                  "Selectable read-only browser webpage text falsely classified as Input");
+            Check(ControlProbe.Classify(50006,"Chrome_RenderWidgetHostHWND",CatCursor.Text,false,false)==ControlKind.None,
+                  "Static browser image leaf falsely classified as Input");
+            Check(ControlProbe.Classify(50025,"Chrome_RenderWidgetHostHWND",CatCursor.Text,false,false)==ControlKind.None,
+                  "Custom UIA leaf (50025) falsely classified as Input");
+            Check(ControlProbe.Classify(50007,"Chrome_RenderWidgetHostHWND",CatCursor.Text,false,false)==ControlKind.None,
+                  "ListItem UIA leaf (50007) falsely classified as Input");
+            Check(ControlProbe.ClassifyFocus(50004,null,false,false,false,false),"UIA Edit focus rejected");
+            Check(!ControlProbe.ClassifyFocus(50004,null,true,false,false,false),"Read-only UIA Edit focus falsely accepted");
+            Check(!ControlProbe.ClassifyFocus(50030,null,false,false,false,false),"Read-only browser Document focus falsely accepted");
+            Check(ControlProbe.ClassifyFocus(50030,null,false,true,false,false),"Writable Document focus rejected");
+            Check(ControlProbe.ClassifyFocus(50030,null,false,false,false,true),"ContentEditable Document with caret rejected");
+            Check(ControlProbe.ClassifyFocus(0,"Scintilla",false,false,false,false),"Win32 Scintilla focus rejected");
+            Check(ControlProbe.ClassifyFocus(0,null,false,false,true,false),"Win32 Caret focus rejected");
 
             const double dt=1.0/60;
             using(var sheet=new SKBitmap(1120,280,SKColorType.Bgra8888,SKAlphaType.Premul))
@@ -2159,6 +2505,231 @@ namespace CatCursorLite
 
                 using(var png=sheet.Encode(SKEncodedImageFormat.Png,100))
                 using(var stream=File.Create(file+".controls.png")) png.SaveTo(stream);
+            }
+
+            // Focus & caret-aware typing avoidance checks (works even when cursor moved away or cat was sitting!)
+            using(var tSheet=new SKBitmap(1080,340,SKColorType.Bgra8888,SKAlphaType.Premul))
+            using(var tg=new SKCanvas(tSheet))
+            using(var tile=new SKBitmap(340,320,SKColorType.Bgra8888,SKAlphaType.Premul))
+            using(var tc=new SKCanvas(tile))
+            using(var cardBg=new SKPaint { IsAntialias=true, Color=new SKColor(238,233,225) })
+            using(var boxFill=new SKPaint { IsAntialias=true, Color=new SKColor(255,255,255,245) })
+            using(var boxStroke=new SKPaint { IsAntialias=true, Style=SKPaintStyle.Stroke, StrokeWidth=1.8f, Color=new SKColor(82,144,232,245) })
+            using(var imeFill=new SKPaint { IsAntialias=true, Color=new SKColor(236,244,255,155) })
+            using(var caretPaint=new SKPaint { IsAntialias=true, Style=SKPaintStyle.Stroke, StrokeWidth=2.2f, Color=new SKColor(42,46,56,235) })
+            using(var tagBg=new SKPaint { IsAntialias=true, Color=new SKColor(42,38,34,195) })
+            using(var tagFont=new SKFont(SKTypeface.FromFamilyName("Segoe UI",SKFontStyle.Bold),13f))
+            using(var tagTxt=new SKPaint { IsAntialias=true, Color=SKColors.White }) {
+                tg.Clear(new SKColor(248,246,242));
+
+                // 1. Compact input box + mouse moved far away + cat was sitting right on top of the box
+                SetBreed("ragdoll");
+                Reset(); X=700; Y=560; double tNow=0;
+                Point farCur=new Point(1200,720);
+                Enter(Activity.Sit);
+                var compactBox=new Rectangle(600,520,240,40);
+                var compactCaret=new Rectangle(660,528,2,22);
+                var compactFocus=new TypingFocusInfo { Active=true, FieldBounds=compactBox, HasCaret=true, CaretRect=compactCaret, LargeArea=false };
+                Rectangle compactProtect=BuildTypingProtectRect(compactFocus,farCur,1);
+                Check(CatOverlapsRect(X,Y,1,compactProtect),"Setup expected cat overlapping compact input box");
+                double maxWalkStep=0;
+                for(int i=0;i<90;i++) {
+                    double prevX=X, prevY=Y;
+                    SetControlHover(new ControlHitInfo(),false,false);
+                    SetTypingFocus(compactFocus,i%8==0);
+                    Step(farCur,tNow+=dt,dt,1,area,false);
+                    if(i>0) maxWalkStep=Math.Max(maxWalkStep,Length(X-prevX,Y-prevY));
+                    Joint tex; var tdp=FacePose(out tex);
+                    for(int k=TailBase+1;k<=TailTip;k++)
+                        Check(Math.Abs((tdp[k]-tdp[k-1]).Length-(J[k]-J[k-1]).Length)<.02f,"Typing avoid stretched tail");
+                }
+                Check(TypingAvoiding && !Living && !CatOverlapsRect(X,Y,1,compactProtect),
+                      "Sitting cat did not walk cleanly clear of focused compact input box");
+                Check(maxWalkStep<14,"Typing avoid teleported instead of walking smoothly (maxStep="+maxWalkStep+")");
+                Check(ActiveControl==ControlKind.Input && TypingEnergy>.45f,"Typing avoid did not enter listening state");
+                // Continue typing briefly so cat settles into cozy seated companion posture with visible lively motion
+                double swayMinX=1e9, swayMaxX=-1e9;
+                for(int i=0;i<60;i++) {
+                    SetTypingFocus(compactFocus,i%8==0);
+                    Step(farCur,tNow+=dt,dt,1,area,false);
+                    Joint lex; var ldp=FacePose(out lex);
+                    swayMinX=Math.Min(swayMinX,ldp[4].X);
+                    swayMaxX=Math.Max(swayMaxX,ldp[4].X);
+                }
+                Check(TypingSitBlend>.75f,"Typing companion did not settle into seated posture (blend="+TypingSitBlend+")");
+                Check(swayMaxX-swayMinX>1.2,"Typing companion head stayed frozen while typing (dx="+(swayMaxX-swayMinX)+")");
+                {
+                    tg.DrawRoundRect(12,10,340,320,14,14,cardBg);
+                    tc.Clear(SKColors.Transparent);
+                    float cx=170, cy=176, sc=0.90f;
+                    float refX=compactBox.Left+compactBox.Width*.5f, refY=compactBox.Top+compactBox.Height*.5f;
+                    float rx=cx+(compactBox.Left-refX)*sc, ry=cy+(compactBox.Top-refY)*sc;
+                    tc.DrawRoundRect(rx,ry,compactBox.Width*sc,compactBox.Height*sc,7,7,boxFill);
+                    tc.DrawRoundRect(rx,ry,compactBox.Width*sc,compactBox.Height*sc,7,7,boxStroke);
+                    float kx=cx+(compactCaret.Left-refX)*sc, ky=cy+(compactCaret.Top-refY)*sc;
+                    tc.DrawLine(kx,ky,kx,ky+compactCaret.Height*sc,caretPaint);
+                    renderer.Draw(tc,this,cx+(float)(X-refX)*sc,cy+(float)(Y-refY)*sc,sc);
+                    tg.DrawBitmap(tile,12,10);
+                    tg.DrawRoundRect(22,20,210,22,7,7,tagBg);
+                    tg.DrawText("Input Box · Zero Occlusion",30,36,tagFont,tagTxt);
+                }
+
+                // 2. Large editor + blinking caret shifts onto cat's new spot -> cat sidesteps again!
+                //    Also verify smooth caret-following escort when caret jumps far away (>260px) along a document.
+                SetBreed("siamese");
+                Reset(); X=710; Y=540; tNow=0;
+                Point edCur=new Point(1400,820);
+                var edField=new Rectangle(120,100,1680,960);
+                var edCaret1=new Rectangle(700,510,2,24);
+                var edFocus=new TypingFocusInfo { Active=true, FieldBounds=edField, HasCaret=true, CaretRect=edCaret1, LargeArea=true };
+                Rectangle edProt1=BuildTypingProtectRect(edFocus,edCur,1);
+                for(int i=0;i<90;i++) {
+                    SetTypingFocus(edFocus,i%8==0);
+                    Step(edCur,tNow+=dt,dt,1,area,false);
+                }
+                Check(TypingAvoiding && !CatOverlapsRect(X,Y,1,edProt1),"Cat did not clear large editor caret/IME zone");
+                // Move caret far away (>320px right) -> cat should politely escort closer while staying zero-occlusion!
+                double beforeEscortX=X;
+                edFocus.CaretRect=new Rectangle((int)Math.Round(X+340),510,2,24);
+                Rectangle edProtEscort=BuildTypingProtectRect(edFocus,edCur,1);
+                for(int i=0;i<95;i++) {
+                    SetTypingFocus(edFocus,i%8==0);
+                    Step(edCur,tNow+=dt,dt,1,area,false);
+                }
+                Check(TypingAvoiding && X>beforeEscortX+80 && !CatOverlapsRect(X,Y,1,edProtEscort),
+                      "Typing companion stayed frozen instead of escorting moving caret (dx="+(X-beforeEscortX)+")");
+                // Move caret right onto where the cat is standing -> must sidestep again!
+                edFocus.CaretRect=new Rectangle((int)Math.Round(X),(int)Math.Round(Y-35),2,24);
+                Rectangle edProt2=BuildTypingProtectRect(edFocus,edCur,1);
+                for(int i=0;i<95;i++) {
+                    SetTypingFocus(edFocus,i%8==0);
+                    Step(edCur,tNow+=dt,dt,1,area,false);
+                }
+                Check(TypingAvoiding && !CatOverlapsRect(X,Y,1,edProt2),"Cat failed to re-avoid when caret moved onto it");
+                {
+                    tg.DrawRoundRect(370,10,340,320,14,14,cardBg);
+                    tc.Clear(SKColors.Transparent);
+                    float cx=170, cy=166, sc=0.68f;
+                    float refX=(float)((edFocus.CaretRect.Left+X)*.5), refY=(float)((edFocus.CaretRect.Top+Y)*.5);
+                    float px0=cx+(edProt2.Left-refX)*sc, py0=cy+(edProt2.Top-refY)*sc;
+                    tc.DrawRoundRect(px0,py0,edProt2.Width*sc,edProt2.Height*sc,8,8,imeFill);
+                    tc.DrawRoundRect(px0,py0,edProt2.Width*sc,edProt2.Height*sc,8,8,boxStroke);
+                    float kx=cx+(edFocus.CaretRect.Left-refX)*sc, ky=cy+(edFocus.CaretRect.Top-refY)*sc;
+                    tc.DrawLine(kx,ky,kx,ky+edFocus.CaretRect.Height*sc,caretPaint);
+                    renderer.Draw(tc,this,cx+(float)(X-refX)*sc,cy+(float)(Y-refY)*sc,sc);
+                    tg.DrawBitmap(tile,370,10);
+                    tg.DrawRoundRect(380,20,224,22,7,7,tagBg);
+                    tg.DrawText("Editor Caret · Dynamic Sidestep",388,36,tagFont,tagTxt);
+                }
+
+                // 3. Top wide address bar -> cat must clear BELOW with ears completely under bar
+                SetBreed("black");
+                Reset(); X=620; Y=115; tNow=0;
+                var addrBox=new Rectangle(320,52,640,36);
+                var addrFocus=new TypingFocusInfo { Active=true, FieldBounds=addrBox, HasCaret=true, CaretRect=new Rectangle(520,58,2,22), LargeArea=true };
+                Rectangle addrProt=BuildTypingProtectRect(addrFocus,new Point(1100,400),1);
+                for(int i=0;i<90;i++) {
+                    SetTypingFocus(addrFocus,i%8==0);
+                    Step(new Point(1100,400),tNow+=dt,dt,1,area,false);
+                }
+                Check(TypingAvoiding && !CatOverlapsRect(X,Y,1,addrProt) && !CatOverlapsRect(X,Y,1,addrBox),
+                      "Cat ears overlapped top address bar during typing");
+                {
+                    tg.DrawRoundRect(728,10,340,320,14,14,cardBg);
+                    tc.Clear(SKColors.Transparent);
+                    float cx=170, cy=74, sc=0.82f;
+                    float refX=(float)X, refY=addrBox.Top+addrBox.Height*.5f;
+                    float rx=cx+(addrBox.Left-refX)*sc, ry=cy+(addrBox.Top-refY)*sc;
+                    tc.DrawRoundRect(rx,ry,addrBox.Width*sc,addrBox.Height*sc,7,7,boxFill);
+                    tc.DrawRoundRect(rx,ry,addrBox.Width*sc,addrBox.Height*sc,7,7,boxStroke);
+                    float kx=cx+(addrFocus.CaretRect.Left-refX)*sc, ky=cy+(addrFocus.CaretRect.Top-refY)*sc;
+                    tc.DrawLine(kx,ky,kx,ky+addrFocus.CaretRect.Height*sc,caretPaint);
+                    renderer.Draw(tc,this,cx+(float)(X-refX)*sc,cy+(float)(Y-refY)*sc,sc);
+                    tg.DrawBitmap(tile,728,10);
+                    tg.DrawRoundRect(738,20,214,22,7,7,tagBg);
+                    tg.DrawText("Top Address Bar · Ear Clearance",746,36,tagFont,tagTxt);
+                }
+
+                // 4. Bottom chat box near monitor floor -> cat must clear above/beside without clipping floor
+                Reset(); X=720; Y=1390; tNow=0;
+                var chatBox=new Rectangle(460,1340,560,46);
+                var chatFocus=new TypingFocusInfo { Active=true, FieldBounds=chatBox, HasCaret=true, CaretRect=new Rectangle(620,1350,2,22), LargeArea=true };
+                Rectangle chatProt=BuildTypingProtectRect(chatFocus,new Point(1300,700),1);
+                for(int i=0;i<110;i++) {
+                    SetTypingFocus(chatFocus,i%8==0);
+                    Step(new Point(1300,700),tNow+=dt,dt,1,area,false);
+                }
+                Check(TypingAvoiding && !CatOverlapsRect(X,Y,1,chatProt) && !CatOverlapsRect(X,Y,1,chatBox),
+                      "Cat overlapped bottom chat input box during typing");
+
+                // 5. Far-away sitting cat must NOT be disturbed when typing elsewhere
+                Reset(); X=220; Y=1200; tNow=0;
+                Enter(Activity.Sit);
+                for(int i=0;i<30;i++) {
+                    SetTypingFocus(compactFocus,i%6==0);
+                    Step(new Point(1400,400),tNow+=dt,dt,1,area,false);
+                }
+                Check(!TypingAvoiding && activity==Activity.Sit,"Far-away sitting cat was needlessly disturbed by typing");
+
+                // 6. Window-perched cat must hop off if Ctrl+L focuses top address bar right under its paws
+                SetBreed("ragdoll");
+                Reset(); X=520; Y=310; tNow=0;
+                var pWin=new Rectangle(360,260,640,420);
+                SetWindowEdge(new WindowEdgeInfo { Valid=true, Hwnd=new IntPtr(0x3333), Rect=pWin });
+                for(int i=0;i<90;i++) Step(new Point(580,266),tNow+=dt,dt,1,area,false);
+                Check(WinPerchStage==WindowPerchStage.Perched,"Expected Perched before Ctrl+L typing clash test");
+                var pAddr=new TypingFocusInfo { Active=true, FieldBounds=new Rectangle(400,266,520,34), HasCaret=true, CaretRect=new Rectangle((int)Math.Round(X),272,2,20), LargeArea=false };
+                Rectangle pAddrProt=BuildTypingProtectRect(pAddr,new Point(580,266),1);
+                for(int i=0;i<120;i++) {
+                    SetTypingFocus(pAddr,i%8==0);
+                    Step(new Point(580,266),tNow+=dt,dt,1,area,false);
+                }
+                Check(!WindowPerched && !CatOverlapsRect(X,Y,1,pAddrProt),"Perched cat did not hop down and clear focused address bar");
+                SetWindowEdge(new WindowEdgeInfo());
+
+                // 7. Moving mouse cleanly exits typing avoidance without snap
+                for(int i=0;i<15;i++) {
+                    SetTypingFocus(pAddr,false);
+                    Step(new Point(740+i*10,500),tNow+=dt,dt,1,area,false);
+                }
+                Check(!TypingAvoiding,"Mouse movement did not exit typing avoidance");
+                SetTypingFocus(new TypingFocusInfo(),false);
+
+                // 7B. 180-degree walk-away -> sit blend in StepTypingAvoid must preserve torso length (no pancake collapse)
+                //     and exit smoothly via ReleasePose (returning > 0).
+                SetBreed("orange"); Reset(); X=720; Y=560; tNow=0;
+                var upBox=new TypingFocusInfo { Active=true, FieldBounds=new Rectangle(500,580,440,42), HasCaret=true, CaretRect=new Rectangle(720,588,2,24), LargeArea=false };
+                double minSpineLen=999;
+                for(int i=0;i<90;i++) {
+                    SetTypingFocus(upBox,i%6==0);
+                    Step(new Point(1300,600),tNow+=dt,dt,1,area,false);
+                    if(TypingAvoiding) minSpineLen=Math.Min(minSpineLen,(J[2]-J[0]).Length);
+                }
+                Check(TypingAvoiding && minSpineLen>14.0,"Typing avoid 180-deg sit collapsed spine (minSpine="+minSpineLen+")");
+                SetTypingFocus(new TypingFocusInfo(),false);
+                Step(new Point(1340,600),tNow+=dt,dt,1,area,false);
+                Check(!TypingAvoiding && returning>0,"Exiting seated typing avoid did not call ReleasePose()");
+
+                // 7C. Stun() while TypingAvoiding must immediately clear TypingAvoiding.
+                SetBreed("black"); Reset(); X=720; Y=560; tNow=0;
+                for(int i=0;i<15;i++) { SetTypingFocus(compactFocus,i%5==0); Step(farCur,tNow+=dt,dt,1,area,false); }
+                Check(TypingAvoiding,"Expected TypingAvoiding before Stun check");
+                Stun(tNow);
+                Check(Stunned && !TypingAvoiding,"Stun() did not cancel TypingAvoiding");
+                SetTypingFocus(new TypingFocusInfo(),false);
+
+                // 8. Passive hover over a LargeArea Input with zero typing must release after ~1.2s
+                //    instead of holding a permanent browser-page crouch retreat!
+                SetBreed("black");
+                Reset(); X=700; Y=500; tNow=0;
+                var passiveDoc=new ControlHitInfo { Kind=ControlKind.Input, Bounds=new Rectangle(0,80,1920,960), LargeArea=true, FromUia=true };
+                for(int i=0;i<25;i++) { SetControlHover(passiveDoc,false,false); Step(new Point(780,500),tNow+=dt,dt,1,area,false); }
+                Check(ActiveControl==ControlKind.Input,"Expected passive LargeArea Input to engage briefly");
+                for(int i=0;i<140;i++) { SetControlHover(passiveDoc,false,false); Step(new Point(780,500),tNow+=dt,dt,1,area,false); }
+                Check(ActiveControl==ControlKind.None,"Passive LargeArea Input held retreat indefinitely without typing");
+
+                using(var png=tSheet.Encode(SKEncodedImageFormat.Png,100))
+                using(var stream=File.Create(file+".typing-avoid.png")) png.SaveTo(stream);
             }
 
             SetBreed("black");
@@ -2596,9 +3167,303 @@ namespace CatCursorLite
                 using(var stream=File.Create(file+".liveliness-v2.png")) png.SaveTo(stream);
             }
 
+            // 6. Progressive continuous-petting special actions across all pettable species + ledge safety + afterglow resume
+            //    + 12-panel high-res visual showcase (3 rows x 4 cols)
+            using(var psSheet=new SKBitmap(1280,760,SKColorType.Bgra8888,SKAlphaType.Premul))
+            using(var psg=new SKCanvas(psSheet))
+            using(var psTile=new SKBitmap(320,250,SKColorType.Bgra8888,SKAlphaType.Premul))
+            using(var psc=new SKCanvas(psTile))
+            using(var psCard=new SKPaint { IsAntialias=true, Color=new SKColor(235,229,221) })
+            using(var psTagBg=new SKPaint { IsAntialias=true, Color=new SKColor(42,38,34,200) })
+            using(var psLedge=new SKPaint { IsAntialias=true, Color=new SKColor(206,214,226) })
+            using(var psLedgeEdge=new SKPaint { IsAntialias=true, IsStroke=true, StrokeWidth=1.5f, Color=new SKColor(120,132,148) })
+            using(var psFont=new SKFont(SKTypeface.FromFamilyName("Segoe UI",SKFontStyle.Bold),12f))
+            using(var psTxt=new SKPaint { IsAntialias=true, Color=SKColors.White }) {
+                psg.Clear(new SKColor(248,246,242));
+                Action<int,int,string,int,float,bool> psSnap=delegate(int row,int col,string label,int drawY,float drawScale,bool withLedge) {
+                    float x0=12+col*316, y0=12+row*248;
+                    psg.DrawRoundRect(x0,y0,304,236,14,14,psCard);
+                    if(withLedge) {
+                        var bar=new SKRect(x0+24,y0+186,x0+280,y0+220);
+                        psg.DrawRoundRect(bar,6,6,psLedge);
+                        psg.DrawRoundRect(bar,6,6,psLedgeEdge);
+                    }
+                    psc.Clear(SKColors.Transparent);
+                    renderer.Draw(psc,this,160,drawY,drawScale);
+                    psg.DrawBitmap(psTile,new SKRect(8,0,312,236),new SKRect(x0,y0,x0+304,y0+236));
+                    psg.DrawRoundRect(x0+10,y0+10,218,22,7,7,psTagBg);
+                    psg.DrawText(label,x0+18,y0+25,psFont,psTxt);
+                };
+
+                // (a) Ragdoll cat floor progression: S1 Kneading -> S2 Belly-Up -> S3 Doze zZz+Hearts -> Linger -> Afterglow -> Resume
+                SetBreed("ragdoll"); SetMood("auto");
+                Reset(); X=800; Y=600; now=0;
+                for(int i=0;i<25;i++) Step(new Point(800,690),now+=dt,dt,1,area,false);
+                int psHx=(int)Math.Round(X+J[4].X), psHy=(int)Math.Round(Y+Project(J[4]));
+                float maxKneadLift=0, maxFlopRoll=0;
+                bool snappedS1=false, snappedS2=false, snappedS3=false;
+                for(int i=1;i<=590;i++) {
+                    Step(new Point(psHx+(int)Math.Round(12*Math.Sin(i*.26)),psHy+(int)Math.Round(3*Math.Cos(i*.26))),now+=dt,dt,1,area,true);
+                    Joint ex; var dp=FacePose(out ex);
+                    for(int k=TailBase+1;k<=TailTip;k++)
+                        Check(Math.Abs((dp[k]-dp[k-1]).Length-(J[k]-J[k-1]).Length)<.02f,"Deep pet stretched tail bone at frame "+i);
+                    var lf=new Renderer.EarFrame(dp,0);
+                    var rt=new Renderer.EarFrame(dp,1);
+                    Check(Math.Abs((lf.Root-rt.Root).Length-23.52f)<.06f &&
+                          Math.Abs((lf.Tip-lf.Root).Length-20.046f)<.06f &&
+                          Math.Abs((rt.Tip-rt.Root).Length-20.046f)<.06f,"Deep pet distorted ear geometry at frame "+i);
+                    if(i>=160 && i<=260) {
+                        maxKneadLift=Math.Max(maxKneadLift,Math.Max(dp[11].Y-J[11].Y,dp[16].Y-J[16].Y));
+                        if(!snappedS1 && PetStage1>.6f && Math.Max(dp[11].Y-J[11].Y,dp[16].Y-J[16].Y)>2.2f) {
+                            psSnap(0,0,"Ragdoll · S1 Kneading",196,1.45f,false); snappedS1=true;
+                        }
+                    }
+                    if(i>=360 && i<=460) {
+                        maxFlopRoll=Math.Max(maxFlopRoll,Math.Abs(dp[5].Y));
+                        if(!snappedS2 && PetStage2>.65f && Math.Abs(dp[5].Y)>.55f) {
+                            psSnap(0,1,"Ragdoll · S2 Belly-Up Melt",196,1.42f,false); snappedS2=true;
+                        }
+                    }
+                    if(!snappedS3 && i>=585) {
+                        Check(PetStage3>.6f && LiveOpen<.28f && PurrIntensity>.88f,
+                              string.Format(CultureInfo.InvariantCulture,
+                              "Ragdoll S3 doze missing (s3={0:F2}, open={1:F2}, purr={2:F2})",PetStage3,LiveOpen,PurrIntensity));
+                        psSnap(0,2,"Ragdoll · S3 Doze zZz+♥",196,1.42f,false); snappedS3=true;
+                    }
+                }
+                if(!snappedS1) psSnap(0,0,"Ragdoll · S1 Kneading",196,1.45f,false);
+                if(!snappedS2) psSnap(0,1,"Ragdoll · S2 Belly-Up Melt",196,1.42f,false);
+                Check(maxKneadLift>2.0f,"Ragdoll S1 kneading front paw lift missing ("+maxKneadLift+")");
+                Check(maxFlopRoll>.55f,"Ragdoll S2 belly-up side roll missing ("+maxFlopRoll+")");
+
+                // Stop petting by moving cursor smoothly away -> cozy linger -> wake stretch -> afterglow paw wave -> seamless resume
+                bool sawLinger=false, sawAfterglow=false, snappedAfter=false;
+                for(int i=1;i<=200;i++) {
+                    Point offPt=i<=10
+                        ? new Point(psHx+11*i,psHy+i)
+                        : new Point(psHx+110,psHy+10);
+                    Step(offPt,now+=dt,dt,1,area,false);
+                    if(i==45 && Petting && PetStage3>.2f) sawLinger=true;
+                    if(PetAfterglow>.4f) sawAfterglow=true;
+                    if(sawAfterglow && !snappedAfter && PetStage2<.20f) {
+                        psSnap(0,3,"Ragdoll · Afterglow Paw Wave",196,1.45f,false); snappedAfter=true;
+                        // Resume right during afterglow!
+                        break;
+                    }
+                }
+                if(!snappedAfter) psSnap(0,3,"Ragdoll · Afterglow Paw Wave",196,1.45f,false);
+                Check(sawLinger,"Stage 3 pet did not linger peacefully after stopping");
+                Check(sawAfterglow,"Stopping deep pet did not trigger afterglow paw wave");
+                for(int i=1;i<=8;i++)
+                    Step(new Point(psHx+(int)Math.Round(10*Math.Sin(i*.4)),psHy),now+=dt,dt,1,area,true);
+                Check(Petting && PetStage1>.4f,"Returning during afterglow did not seamlessly resume deep petting");
+
+                // (b) Orange tabby continuous rump-scratch -> Stage 1 Turbo Elevator-Butt
+                SetBreed("orange"); SetMood("auto");
+                Reset(); X=800; Y=600; now=0;
+                for(int i=0;i<30;i++) Step(new Point(880,600),now+=dt,dt,1,area,false);
+                int psRx=(int)Math.Round(X+J[0].X), psRy=(int)Math.Round(Y+Project(J[0]));
+                for(int i=1;i<=210;i++) {
+                    Step(new Point(psRx+(int)Math.Round(10*Math.Sin(i*.30)),psRy),now+=dt,dt,1,area,true);
+                    Joint ex; var dp=FacePose(out ex);
+                    for(int k=TailBase+1;k<=TailTip;k++)
+                        Check(Math.Abs((dp[k]-dp[k-1]).Length-(J[k]-J[k-1]).Length)<.02f,"Turbo rump stretched tail");
+                }
+                Check(PetStage1>.6f && PetRumpMix>.65f,"Orange S1 turbo elevator-butt missing");
+                psSnap(1,0,"Orange · S1 Turbo Rump",198,1.45f,false);
+
+                // (c) Ragdoll on Window Ledge -> safe chin-rest loaf (NO sideways roll!)
+                SetBreed("ragdoll"); SetMood("auto");
+                Reset(); X=560; Y=310; now=0;
+                var ledgeWin=new WindowEdgeInfo { Valid=true, Hwnd=new IntPtr(0x7401), Rect=new Rectangle(300,260,560,400) };
+                SetWindowEdge(ledgeWin);
+                for(int i=0;i<95;i++) Step(new Point(580,266),now+=dt,dt,1,area,false);
+                Check(WinPerchStage==WindowPerchStage.Perched,"Expected Perched before ledge deep-pet test");
+                int lpX=(int)Math.Round(X), lpY=(int)Math.Round(Y-18);
+                for(int i=1;i<=395;i++)
+                    Step(new Point(lpX+(int)Math.Round(10*Math.Sin(i*.28)),lpY),now+=dt,dt,1,area,true);
+                Joint lEx; var lDp=FacePose(out lEx);
+                Check(WinPerchStage==WindowPerchStage.Perched && PetStage2>.6f && Math.Abs(lDp[5].Y)<.25f,
+                      "Window-ledge deep pet rolled sideways or lost perch (stage="+WinPerchStage+", s2="+PetStage2+", rollY="+lDp[5].Y+")");
+                psSnap(1,1,"Ragdoll · Ledge Safe Melt",186,1.38f,true);
+                SetWindowEdge(new WindowEdgeInfo());
+
+                // (d) Golden Retriever: S1 Hind-Leg Kick + Open Smile -> S2 Belly-Up Melt
+                SetBreed("golden"); SetMood("auto");
+                Check(breed.Key=="golden" && CanPet,"Golden retriever should be pettable");
+                Reset(); X=800; Y=600; now=0;
+                for(int i=0;i<25;i++) Step(new Point(875,600),now+=dt,dt,1,area,false);
+                int gHx=(int)Math.Round(X+J[4].X), gHy=(int)Math.Round(Y+Project(J[4]));
+                bool dogSmile=false;
+                for(int i=1;i<=210;i++) {
+                    Step(new Point(gHx+(int)Math.Round(12*Math.Sin(i*.28)),gHy),now+=dt,dt,1,area,true);
+                    Joint gEx; FacePose(out gEx);
+                    if(i>=175 && gEx.Y>.15f) dogSmile=true;
+                }
+                Check(PetStage1>.6f && dogSmile,"Golden S1 hind-leg kick / open smile missing");
+                psSnap(1,2,"Golden · S1 Hind-Leg Kick",194,1.32f,false);
+                for(int i=211;i<=395;i++)
+                    Step(new Point(gHx+(int)Math.Round(12*Math.Sin(i*.28)),gHy),now+=dt,dt,1,area,true);
+                Check(PetStage2>.6f,"Golden S2 belly-up melt missing");
+                psSnap(1,3,"Golden · S2 Belly-Up Melt",192,1.28f,false);
+
+                // (e) Hamster: S1 Chest-Clasp Sway -> S2 Mochi Pancake Melt
+                SetBreed("hamster"); SetMood("auto");
+                Check(breed.Key=="hamster" && CanPet,"Hamster should be pettable");
+                Reset(); X=800; Y=600; now=0;
+                for(int i=0;i<25;i++) Step(new Point(800,690),now+=dt,dt,1,area,false);
+                int hHx=(int)Math.Round(X+J[4].X), hHy=(int)Math.Round(Y+Project(J[4]));
+                for(int i=1;i<=210;i++)
+                    Step(new Point(hHx+(int)Math.Round(10*Math.Sin(i*.30)),hHy),now+=dt,dt,1,area,true);
+                Check(PetStage1>.6f,"Hamster S1 chest-clasp sway missing");
+                psSnap(2,0,"Hamster · S1 Chest Clasp",198,1.55f,false);
+                for(int i=211;i<=395;i++)
+                    Step(new Point(hHx+(int)Math.Round(10*Math.Sin(i*.30)),hHy),now+=dt,dt,1,area,true);
+                Joint hEx; var hDp=FacePose(out hEx);
+                Check(PetStage2>.6f && hDp[4].Y<J[4].Y-3.5f,
+                      "Hamster S2 mochi pancake melt missing (s2="+PetStage2+", dy="+(hDp[4].Y-J[4].Y)+")");
+                psSnap(2,1,"Hamster · S2 Mochi Pancake",198,1.55f,false);
+
+                // (f) Pug: S1 Kick & Smile -> S2 Side Melt (visual row completion)
+                SetBreed("pug"); SetMood("auto");
+                Check(breed.Key=="pug" && CanPet,"Pug should be pettable");
+                Reset(); X=800; Y=600; now=0;
+                for(int i=0;i<25;i++) Step(new Point(875,600),now+=dt,dt,1,area,false);
+                int pHx2=(int)Math.Round(X+J[4].X), pHy2=(int)Math.Round(Y+Project(J[4]));
+                for(int i=1;i<=210;i++)
+                    Step(new Point(pHx2+(int)Math.Round(12*Math.Sin(i*.28)),pHy2),now+=dt,dt,1,area,true);
+                psSnap(2,2,"Pug · S1 Kick & Smile",196,1.42f,false);
+                for(int i=211;i<=395;i++)
+                    Step(new Point(pHx2+(int)Math.Round(12*Math.Sin(i*.28)),pHy2),now+=dt,dt,1,area,true);
+                psSnap(2,3,"Pug · S2 Side Melt",196,1.38f,false);
+
+                using(var psPng=psSheet.Encode(SKEncodedImageFormat.Png,100))
+                using(var psStream=File.Create(file+".pet-stages.png")) psPng.SaveTo(psStream);
+            }
+
             SetBreed("black");
             SetMood("auto");
             Reset();
+            // Verify non-cat pets zero Attention during rub/chase/hunt/pounce so stale gaze never twists heads.
+            foreach(string act in new[]{"rub","chase","hunt","pounce"}) {
+                SetBreed("golden"); Reset();
+                Attention=1f;
+                AnimalDaily(act,.5);
+                Check(Attention==0f,"Non-cat AnimalDaily did not clear Attention for "+act);
+            }
+            SetBreed("black");
+            Reset();
+        }
+
+        void VerifyBreedHandoff(Rectangle area,Renderer renderer,string file)
+        {
+            const double dt=1.0/60;
+            string[] stageLabels={"1 Call & Enter","2 Approach","3 High-Five!","4 Outgoing Exit","5 New Pet Settled"};
+            int[] snapFrames={18,38,58,96,148};
+
+            using(var hSheet=new SKBitmap(1280,690,SKColorType.Bgra8888,SKAlphaType.Premul))
+            using(var hg=new SKCanvas(hSheet))
+            using(var hTile=new SKBitmap(320,220,SKColorType.Bgra8888,SKAlphaType.Premul))
+            using(var hc=new SKCanvas(hTile))
+            using(var hCard=new SKPaint { IsAntialias=true, Color=new SKColor(235,229,221) })
+            using(var hLedge=new SKPaint { IsAntialias=true, Color=new SKColor(206,214,226) })
+            using(var hLedgeEdge=new SKPaint { IsAntialias=true, IsStroke=true, StrokeWidth=1.5f, Color=new SKColor(120,132,148) })
+            using(var hTagBg=new SKPaint { IsAntialias=true, Color=new SKColor(42,38,34,205) })
+            using(var hFont=new SKFont(SKTypeface.FromFamilyName("Segoe UI",SKFontStyle.Bold),11.5f))
+            using(var hTxt=new SKPaint { IsAntialias=true, Color=SKColors.White }) {
+                hg.Clear(new SKColor(248,246,242));
+
+                Action<int,int,string,bool> hSnap=delegate(int row,int col,string lbl,bool withLedge) {
+                    float cx=14+col*252, cy=14+row*224;
+                    hg.DrawRoundRect(cx,cy,240,210,12,12,hCard);
+                    if(withLedge) {
+                        var bar=new SKRect(cx+16,cy+156,cx+224,cy+186);
+                        hg.DrawRoundRect(bar,6,6,hLedge);
+                        hg.DrawRoundRect(bar,6,6,hLedgeEdge);
+                    }
+                    hc.Clear(SKColors.Transparent);
+                    renderer.Draw(hc,this,160,withLedge?162:170,.78f);
+                    hg.DrawBitmap(hTile,new SKRect(16,8,304,218),new SKRect(cx+4,cy+10,cx+236,cy+202));
+                    hg.DrawRoundRect(cx+8,cy+8,220,20,6,6,hTagBg);
+                    hg.DrawText(lbl,cx+14,cy+22,hFont,hTxt);
+                };
+
+                // Row 0: Cat (Ragdoll) -> Dog (Golden) on floor
+                SetBreed("ragdoll"); Reset(); X=760; Y=600; double now=0;
+                for(int i=0;i<20;i++) Step(new Point(760,700),now+=dt,dt,1,area,false);
+                double x0=X, y0=Y;
+                int sw0=SoundSwatEvents, mw0=SoundMeowEvents, tr0=SoundTrillEvents;
+                BeginBreedHandoff("golden",area,now);
+                Check(BreedKey=="golden" && CanPet && HandoffActive,"BeginBreedHandoff did not immediately bind new breed");
+                Check(SoundTrillEvents==tr0+1,"Handoff did not fire greeting trill");
+                float maxClap=0; int si=0;
+                for(int i=1;i<=156;i++) {
+                    Step(new Point(760,700),now+=dt,dt,1,area,false);
+                    if(i==90) Check(HandoffActive,"Handoff finished too early before 1.5s mark");
+                    maxClap=Math.Max(maxClap,HandoffClapFx);
+                    if(HandoffActive && HandoffPeer!=null && HandoffPeer.Breed.Kind==AnimalKind.Cat) {
+                        Joint ex; var odp=HandoffPeer.FacePose(out ex);
+                        for(int k=TailBase+1;k<=TailTip;k++) {
+                            float bl=(odp[k]-odp[k-1]).Length;
+                            Check(bl>4.0f && bl<4.6f,"Handoff outgoing cat stretched tail bone ("+bl+")");
+                        }
+                        var lf=new Renderer.EarFrame(odp,0);
+                        var rt=new Renderer.EarFrame(odp,1);
+                        Check(Math.Abs((lf.Root-rt.Root).Length-23.52f)<.06f &&
+                              Math.Abs((lf.Tip-lf.Root).Length-20.046f)<.06f &&
+                              Math.Abs((rt.Tip-rt.Root).Length-20.046f)<.06f,"Handoff outgoing cat distorted ear geometry");
+                    }
+                    if(si<snapFrames.Length && i==snapFrames[si]) { hSnap(0,si,"Cat→Dog · "+stageLabels[si],false); si++; }
+                }
+                Check(!HandoffActive && maxClap>.7f && SoundSwatEvents>sw0 && SoundMeowEvents>mw0,
+                      "Cat->Dog handoff did not complete with clap SFX & FX (active="+HandoffActive+", clap="+maxClap+")");
+                Check(Math.Abs(X-x0)<.5 && Math.Abs(Y-y0)<.5,"Floor handoff drifted pet position");
+
+                // Row 1: Rabbit -> Hamster on floor
+                SetBreed("rabbit"); Reset(); X=760; Y=600; now=0;
+                for(int i=0;i<20;i++) Step(new Point(760,700),now+=dt,dt,1,area,false);
+                BeginBreedHandoff("hamster",area,now);
+                si=0; maxClap=0;
+                for(int i=1;i<=156;i++) {
+                    Step(new Point(760,700),now+=dt,dt,1,area,false);
+                    maxClap=Math.Max(maxClap,HandoffClapFx);
+                    if(si<snapFrames.Length && i==snapFrames[si]) { hSnap(1,si,"Rabbit→Hamster · "+stageLabels[si],false); si++; }
+                }
+                Check(!HandoffActive && BreedKey=="hamster" && maxClap>.7f,"Rabbit->Hamster handoff failed");
+
+                // Row 2: Orange -> Tuxedo on Window Ledge (must stay perched!)
+                SetBreed("orange"); Reset(); X=560; Y=310; now=0;
+                var hWin=new WindowEdgeInfo { Valid=true, Hwnd=new IntPtr(0x7501), Rect=new Rectangle(260,260,640,400) };
+                SetWindowEdge(hWin);
+                for(int i=0;i<95;i++) Step(new Point(580,266),now+=dt,dt,1,area,false);
+                Check(WinPerchStage==WindowPerchStage.Perched,"Expected Perched before ledge handoff");
+                BeginBreedHandoff("tuxedo",area,now);
+                si=0; maxClap=0;
+                for(int i=1;i<=156;i++) {
+                    Step(new Point(580,266),now+=dt,dt,1,area,false);
+                    maxClap=Math.Max(maxClap,HandoffClapFx);
+                    if(si<snapFrames.Length && i==snapFrames[si]) { hSnap(2,si,"Ledge · "+stageLabels[si],true); si++; }
+                }
+                Check(!HandoffActive && WinPerchStage==WindowPerchStage.Perched && WindowPerchHwnd==hWin.Hwnd && maxClap>.7f,
+                      "Window-ledge handoff dropped perch or changed hwnd");
+                SetWindowEdge(new WindowEdgeInfo());
+
+                // Rapid spam-switch & click interrupt safety
+                SetBreed("black"); Reset(); X=760; Y=600; now=0;
+                BeginBreedHandoff("siamese",area,now);
+                for(int i=0;i<10;i++) Step(new Point(760,700),now+=dt,dt,1,area,false);
+                BeginBreedHandoff("pug",area,now);
+                Check(HandoffActive && BreedKey=="pug","Rapid spam-switch failed to re-target pug");
+                for(int i=0;i<156;i++) Step(new Point(760,700),now+=dt,dt,1,area,false);
+                Check(!HandoffActive && BreedKey=="pug","Rapid spam-switch did not settle on pug");
+                BeginBreedHandoff("calico",area,now);
+                for(int i=0;i<15;i++) Step(new Point(760,700),now+=dt,dt,1,area,false);
+                Press("L",new Point(820,620),now,0);
+                Check(!HandoffActive,"Clicking during handoff did not interrupt cleanly");
+
+                using(var hPng=hSheet.Encode(SKEncodedImageFormat.Png,100))
+                using(var hs=File.Create(file+".handoff.png")) hPng.SaveTo(hs);
+            }
         }
 
         void VerifyWindowPerchAndMusic(Rectangle area,Renderer renderer,string file)
@@ -2620,6 +3485,24 @@ namespace CatCursorLite
                 new Rectangle(200,200,1000,600),area,1.0),"Desktop Progman falsely accepted");
             Check(!WindowPerchProbe.IsEligibleWindow("MyPopup",0x14CF0000,0x00000080,false,false,
                 new Rectangle(260,240,400,300),area,1.0),"Tool window falsely accepted");
+            // Fullscreen & maximized fallback unit rules (#3 & #6)
+            Check(WindowPerchProbe.IsFullscreenWindow("Chrome_WidgetWin_1",0x14000000,0,false,area,area),
+                  "Fullscreen video/app window not detected");
+            Check(!WindowPerchProbe.IsFullscreenWindow("Progman",0x14000000,0,false,area,area),
+                  "Desktop Progman falsely flagged as fullscreen app");
+            Check(!WindowPerchProbe.IsFullscreenWindow("Chrome_WidgetWin_1",0x14CF0000,0,false,
+                  new Rectangle(0,0,2560,1392),area),"Maximized window with visible taskbar falsely flagged as fullscreen");
+            Check(!WindowPerchProbe.IsFullscreenWindow("Chrome_WidgetWin_1",0x17CF0000,0,false,
+                  area,area),"Maximized decorated browser covering full monitor falsely flagged as fullscreen");
+            Check(WindowPerchProbe.IsFullscreenWindow("PotPlayer64",0x15000000,0,false,
+                  area,area),"Borderless WS_MAXIMIZE fullscreen media/game window not detected");
+            var workArea=new Rectangle(0,0,2560,1392);
+            var fbTb=WindowPerchProbe.BuildMaximizedFallback(new IntPtr(0x5001),area,workArea,new Point(1200,600),1.0,false);
+            Check(fbTb.Valid && fbTb.AnchorKind==PerchAnchorKind.TaskbarTop && fbTb.Rect.Top==1392,
+                  "Maximized taskbar fallback geometry invalid");
+            var fbEdge=WindowPerchProbe.BuildMaximizedFallback(new IntPtr(0x5002),area,workArea,new Point(35,600),1.0,false);
+            Check(fbEdge.Valid && fbEdge.AnchorKind==PerchAnchorKind.EdgePeek && fbEdge.EdgeSide==-1,
+                  "Maximized left EdgePeek fallback invalid");
 
             // 2. Window Perch full choreography: Approach (real walk) -> HopUp -> Perched (dangling tail + ride drag + pet on ledge) -> HopDown.
             SetBreed("ragdoll"); // Pettable breed
@@ -2632,7 +3515,7 @@ namespace CatCursorLite
             for(int i=0;i<190;i++) Step(insidePt,now+=dt,dt,1,area,false);
             SetWindowEdge(winInfo);
             bool sawApproach=false, sawHopUp=false, sawPerched=false, sawDangle=false;
-            float maxHopLift=0, maxTailJump=0;
+            float maxHopLift=0, maxTailJump=0; string hopPeak="";
             Joint prevTailTip=new Joint(); bool hasPrevTip=false;
             for(int i=0;i<165;i++) {
                 Step(insidePt,now+=dt,dt,1,area,false);
@@ -2651,13 +3534,16 @@ namespace CatCursorLite
                       Math.Abs((left.Tip-left.Root).Length-20.046f)<.06f &&
                       Math.Abs((right.Tip-right.Root).Length-20.046f)<.06f,"Window perch distorted ear geometry");
                 if(hasPrevTip && WinPerchStage!=WindowPerchStage.None)
-                    maxTailJump=Math.Max(maxTailJump,(dp[TailTip]-prevTailTip).Length);
+                    if((dp[TailTip]-prevTailTip).Length>maxTailJump) {
+                        maxTailJump=(dp[TailTip]-prevTailTip).Length;
+                        hopPeak=WinPerchStage+" frame "+i+" age "+winPerchAge+" yaw "+yaw;
+                    }
                 prevTailTip=dp[TailTip]; hasPrevTip=true;
                 if(WinPerchStage==WindowPerchStage.Perched && Project(dp[TailTip])>6f) sawDangle=true;
             }
             Check(sawApproach && sawHopUp && maxHopLift>15f && sawPerched && sawDangle,
                   "Window perch missed walk approach, hop arc, landing, or dangling tail");
-            Check(maxTailJump<15.5f,"Window perch tail popped across transition (maxJump="+maxTailJump+")");
+            Check(maxTailJump<15.5f,"Window perch tail popped across transition "+hopPeak+" (maxJump="+maxTailJump+")");
             Check(Math.Abs(Y-(winRect.Top-4.5))<2.0 && X<=winRect.Right-115,
                   "Window perch did not align paws cleanly on top border clear of title buttons");
 
@@ -2678,6 +3564,32 @@ namespace CatCursorLite
                 Step(new Point(pHx+(int)Math.Round(12*Math.Sin(i*.28)),pHy),now+=dt,dt,1,area,true);
             }
             Check(WinPerchStage==WindowPerchStage.Perched && Petting,"Pettable cat failed to accept petting on window ledge");
+            // Rapid horizontal mouse shaking inside the watched window while perched must NOT trigger dizziness!
+            int shY=winInfo.Rect.Top+180;
+            for(int sw=0;sw<8;sw++) {
+                int sx0=sw%2==0?winInfo.Rect.Left+80:winInfo.Rect.Left+460;
+                int sx1=sw%2==0?winInfo.Rect.Left+460:winInfo.Rect.Left+80;
+                for(int f=1;f<=8;f++) {
+                    int sx=sx0+(sx1-sx0)*f/8;
+                    Step(new Point(sx,shY),now+=dt,dt,1,area,false);
+                }
+            }
+            Check(!Stunned && WinPerchStage==WindowPerchStage.Perched,"Rapid mouse shaking inside window dizzy-stunned perched cat");
+            // Stun() while perched must immediately cancel WindowPerch (no frozen state / teleport).
+            Stun(now);
+            Check(Stunned && !WindowPerched,"Stun() did not cancel WindowPerch");
+            SetBreed("ragdoll"); Reset(); X=520; Y=310; now=0;
+            SetWindowEdge(winInfo);
+            for(int i=0;i<90;i++) Step(new Point(580,266),now+=dt,dt,1,area,false);
+            Check(WinPerchStage==WindowPerchStage.Perched,"Expected re-perch before ledge petting/sidestep check");
+            // Approaching a CanPet pet on the ledge border must allow petting without sidestepping away!
+            int petX0=(int)Math.Round(X);
+            for(int i=0;i<36;i++) {
+                Step(new Point(petX0+(int)Math.Round(10*Math.Sin(i*.35)),(int)Math.Round(Y-18)),now+=dt,dt,1,area,true);
+            }
+            Check(WinPerchStage==WindowPerchStage.Perched && Petting && !WinSidestepping,
+                  "CanPet pet sidestepped away on window ledge while being petted");
+            pHx=(int)Math.Round(X+J[4].X); pHy=(int)Math.Round(Y+Project(J[4]));
             // Move pointer off cat so pet ends, then close window -> must HopDown gracefully with zero tail pop!
             for(int i=0;i<45;i++) Step(new Point(pHx,pHy+120),now+=dt,dt,1,area,false);
             SetWindowEdge(new WindowEdgeInfo());
@@ -2869,10 +3781,710 @@ namespace CatCursorLite
                 using(var stream=File.Create(file+".perch-music.png")) png.SaveTo(stream);
             }
 
+            // 4B. Idle Music Live Stage Verification & 2x2 High-Res Comparison Sheet (Dark/Light, Floor/Ledge, Cat/Dog)
+            using(var msSheet=new SKBitmap(1280,680,SKColorType.Bgra8888,SKAlphaType.Premul))
+            using(var msg=new SKCanvas(msSheet))
+            using(var msTile=new SKBitmap(368,368,SKColorType.Bgra8888,SKAlphaType.Premul))
+            using(var msc=new SKCanvas(msTile))
+            using(var msDark=new SKPaint { IsAntialias=true, Color=new SKColor(24,28,38) })
+            using(var msLight=new SKPaint { IsAntialias=true, Color=new SKColor(238,241,246) })
+            using(var msBarDark=new SKPaint { IsAntialias=true, Color=new SKColor(46,52,70) })
+            using(var msBarStroke=new SKPaint { IsAntialias=true, IsStroke=true, StrokeWidth=1.4f, Color=new SKColor(92,102,126) })
+            using(var msTagBg=new SKPaint { IsAntialias=true, Color=new SKColor(18,22,30,210) })
+            using(var msFont=new SKFont(SKTypeface.FromFamilyName("Segoe UI",SKFontStyle.Bold),12.5f))
+            using(var msTxt=new SKPaint { IsAntialias=true, Color=SKColors.White }) {
+                msg.Clear(new SKColor(20,24,32));
+                Action<int,int,bool,bool,string> drawMsPanel=delegate(int row,int col,bool lightBg,bool withLedge,string label) {
+                    float px=12+col*634, py=12+row*334;
+                    var cr=new SKRect(px,py,px+622,py+322);
+                    msg.DrawRoundRect(cr,14,14,lightBg?msLight:msDark);
+                    if(withLedge) {
+                        var wr=new SKRect(px+72,py+246,px+550,py+312);
+                        msg.DrawRoundRect(wr,8,8,msBarDark);
+                        msg.DrawRoundRect(wr,8,8,msBarStroke);
+                    }
+                    msc.Clear(SKColors.Transparent);
+                    renderer.Draw(msc,this,184,withLedge?248:262,1.16f);
+                    msg.DrawBitmap(msTile,px+127,py-16);
+                    msg.DrawRoundRect(px+12,py+12,268,24,7,7,msTagBg);
+                    msg.DrawText(label,px+20,py+29,msFont,msTxt);
+                };
+
+                // Panel (0,0): Dark Desktop · Ragdoll Floor Live Stage + verify stage activation & paw tap after > 4s
+                SetWindowEdge(new WindowEdgeInfo());
+                SetBreed("ragdoll"); Reset(); X=800; Y=600; now=0;
+                float maxStage=0, maxTapLift=0; bool sawRipple=false;
+                for(int i=1;i<=271;i++) {
+                    int bp=(i-1)%30;
+                    SetAudioPeak(bp<4?.92f:(bp<9?.46f:.24f));
+                    Step(new Point(800,690),now+=dt,dt,1,area,false);
+                    maxStage=Math.Max(maxStage,MusicStage);
+                    for(int ri=0;ri<MusicRippleCount;ri++) if(GetMusicRippleAge(ri)>=0f) sawRipple=true;
+                    if(i>=235) {
+                        Joint ex; var dp=FacePose(out ex);
+                        maxTapLift=Math.Max(maxTapLift,Math.Max(dp[11].Y-J[11].Y,dp[16].Y-J[16].Y));
+                        for(int k=TailBase+1;k<=TailTip;k++)
+                            Check(Math.Abs((dp[k]-dp[k-1]).Length-(J[k]-J[k-1]).Length)<.02f,"Music stage stretched tail bone");
+                        var lf=new Renderer.EarFrame(dp,0);
+                        var rt=new Renderer.EarFrame(dp,1);
+                        Check(Math.Abs((lf.Root-rt.Root).Length-23.52f)<.06f &&
+                              Math.Abs((lf.Tip-lf.Root).Length-20.046f)<.06f &&
+                              Math.Abs((rt.Tip-rt.Root).Length-20.046f)<.06f,"Music stage distorted ear geometry");
+                    }
+                }
+                Check(maxStage>.65f && sawRipple,"Idle music Live Stage or beat ripples did not activate (stage="+maxStage+")");
+                Check(maxTapLift>1.8f,"Idle music front-paw beat tap did not lift paw (lift="+maxTapLift+")");
+                drawMsPanel(0,0,false,false,"Dark · Ragdoll · Floor Live Stage");
+
+                // Panel (0,1): Light Desktop · Black Cat Floor Live Stage (readability on white webpage)
+                SetBreed("black"); Reset(); X=800; Y=600; now=0;
+                for(int i=1;i<=271;i++) {
+                    int bp=(i-1)%30;
+                    SetAudioPeak(bp<4?.92f:(bp<9?.46f:.24f));
+                    Step(new Point(800,690),now+=dt,dt,1,area,false);
+                }
+                drawMsPanel(0,1,true,false,"Light · Black Cat · Floor Live Stage");
+
+                // Panel (1,0): Dark Desktop · Ragdoll Window-Ledge Neon Strip + Upward EQ
+                SetBreed("ragdoll"); Reset(); X=560; Y=310; now=0;
+                SetWindowEdge(new WindowEdgeInfo { Valid=true, Hwnd=new IntPtr(0x7601), Rect=new Rectangle(300,260,560,400) });
+                for(int i=0;i<95;i++) Step(new Point(580,266),now+=dt,dt,1,area,false);
+                for(int i=1;i<=211;i++) {
+                    int bp=(i-1)%30;
+                    SetAudioPeak(bp<4?.92f:(bp<9?.46f:.24f));
+                    Step(new Point(580,350),now+=dt,dt,1,area,false);
+                }
+                Check(WinPerchStage==WindowPerchStage.Perched && MusicStage>.60f,"Window-ledge music stage did not activate");
+                drawMsPanel(1,0,false,true,"Dark · Ragdoll · Ledge Neon Stage");
+                SetWindowEdge(new WindowEdgeInfo());
+
+                // Panel (1,1): Dark Desktop · Golden Dog Floor Live Stage
+                SetBreed("golden"); Reset(); X=800; Y=600; now=0;
+                for(int i=1;i<=271;i++) {
+                    int bp=(i-1)%30;
+                    SetAudioPeak(bp<4?.92f:(bp<9?.46f:.24f));
+                    Step(new Point(800,690),now+=dt,dt,1,area,false);
+                }
+                drawMsPanel(1,1,false,false,"Dark · Golden · Floor Live Stage");
+                SetAudioPeak(0f);
+
+                using(var msPng=msSheet.Encode(SKEncodedImageFormat.Png,100))
+                using(var msOut=File.Create(file+".music-stage.png")) msPng.SaveTo(msOut);
+            }
+
+            // 4C. Rhythm Gate (flat speech vs music), Fullscreen Suppression, Turn Continuity & Real-Spectrum PLL Lock
+            SetWindowEdge(new WindowEdgeInfo());
+            SetBreed("black"); Reset(); X=800; Y=600; now=0;
+            for(int i=0;i<180;i++) { SetAudioPeak(.45f); Step(new Point(800,690),now+=dt,dt,1,area,false); }
+            Check(MusicStage<.25f,"Flat non-rhythmic audio falsely opened Live Stage (stage="+MusicStage+")");
+
+            Reset(); X=800; Y=600; now=0;
+            SetWindowEdge(new WindowEdgeInfo { FullscreenApp=true });
+            for(int i=0;i<180;i++) {
+                int bp=i%30; SetAudioPeak(bp<4?.92f:(bp<9?.46f:.24f));
+                Step(new Point(800,690),now+=dt,dt,1,area,false);
+            }
+            Check(MusicStage<.05f,"Fullscreen quiet mode did not suppress music Live Stage (stage="+MusicStage+")");
+            SetWindowEdge(new WindowEdgeInfo());
+
+            // Real 16-band spectrum input via SetAudioFrame at 128 BPM (~28 frames/beat): stage + bass band + PLL phase lock!
+            Reset(); X=800; Y=600; now=0;
+            float[] testBands=new float[16];
+            bool sawTurnNoDrop=true;
+            double stageBeforeTurn=0;
+            float maxBand0=0f;
+            for(int i=1;i<=210;i++) {
+                int bp=(i-1)%28;
+                float kick=bp<4?.95f:(bp<8?.48f:.18f);
+                for(int b=0;b<16;b++) testBands[b]=b<3?kick:(bp<4?.70f:.32f);
+                SetAudioFrame(.85f,kick,testBands);
+                Step(new Point(800,690),now+=dt,dt,1,area,false);
+                if(bp<4) maxBand0=Math.Max(maxBand0,GetMusicBand(0));
+                if(i==80) stageBeforeTurn=MusicStage;
+                if(activity==Activity.Turn && i>100 && MusicStage<stageBeforeTurn-.25) sawTurnNoDrop=false;
+                if(i>=168 && bp==0)
+                    Check(Math.Abs(Math.Sin(MusicPhase))>.70,"PLL phase did not lock onto real bass kick peak (sin="+Math.Sin(MusicPhase)+")");
+            }
+            Check(MusicStage>.65f && maxBand0>.50f && sawTurnNoDrop,
+                  "Real-spectrum SetAudioFrame failed stage/band/Turn check (stage="+MusicStage+", maxB0="+maxBand0+", turnOk="+sawTurnNoDrop+")");
+            SetAudioPeak(0f);
+
+            // 5. Window Companion 6-Feature Suite & 6-Panel Visual Showcase:
+            //    #1 Caption Ride + Brace, #2 Interior Click Peek, #3 Taskbar & EdgePeek,
+            //    #4 Cross-Window Hop, #5 Ledge Sidestep + Cozy Nap, #6 Fullscreen Quiet Retreat.
+            using(var cSheet=new SKBitmap(1280,680,SKColorType.Bgra8888,SKAlphaType.Premul))
+            using(var cg=new SKCanvas(cSheet))
+            using(var cTile=new SKBitmap(320,320,SKColorType.Bgra8888,SKAlphaType.Premul))
+            using(var cc=new SKCanvas(cTile))
+            using(var cBg=new SKPaint { IsAntialias=true, Color=new SKColor(235,229,221) })
+            using(var cWinBody=new SKPaint { IsAntialias=true, Color=new SKColor(252,251,249) })
+            using(var cWinBar=new SKPaint { IsAntialias=true, Color=new SKColor(220,230,244) })
+            using(var cTaskbar=new SKPaint { IsAntialias=true, Color=new SKColor(48,54,66) })
+            using(var cStroke=new SKPaint { IsAntialias=true, Style=SKPaintStyle.Stroke, StrokeWidth=1.8f, Color=new SKColor(162,174,192) })
+            using(var cTagBg=new SKPaint { IsAntialias=true, Color=new SKColor(42,38,34,200) })
+            using(var cTagFont=new SKFont(SKTypeface.FromFamilyName("Segoe UI",SKFontStyle.Bold),13f))
+            using(var cTagTxt=new SKPaint { IsAntialias=true, Color=SKColors.White }) {
+                cg.Clear(new SKColor(248,246,242));
+                Action<int,string,Action<float,float>> drawPanel=delegate(int idx,string title,Action<float,float> drawBack) {
+                    int col=idx%3, row=idx/3;
+                    float x0=16+col*420, y0=12+row*332;
+                    cg.DrawRoundRect(x0,y0,404,316,14,14,cBg);
+                    if(drawBack!=null) drawBack(x0,y0);
+                    cg.DrawBitmap(cTile,new SKRect(0,0,320,320),new SKRect(x0+42,y0+6,x0+362,y0+326));
+                    cg.DrawRoundRect(x0+10,y0+10,236,22,7,7,cTagBg);
+                    cg.DrawText(title,x0+18,y0+26,cTagFont,cTagTxt);
+                };
+
+                // #1 Caption Drag Ride: holding LMB on title bar keeps cat perched & riding fast with brace + inertial tail
+                SetBreed("orange"); Reset(); X=520; Y=310; now=0;
+                var capRect=new Rectangle(320,260,640,420);
+                var capInfo=new WindowEdgeInfo { Valid=true, Hwnd=new IntPtr(0x6001), Rect=capRect };
+                SetWindowEdge(capInfo);
+                for(int i=0;i<90;i++) Step(new Point(580,266),now+=dt,dt,1,area,false);
+                Check(WinPerchStage==WindowPerchStage.Perched,"Expected Perched before caption ride test");
+                double capX0=X;
+                Press("L",new Point(620,276),now,0,new IconHitInfo(),true); // onWindowCaption = true!
+                InputHeld=true;
+                float peakBrace=0;
+                for(int i=1;i<=18;i++) {
+                    capRect.X+=12; // ~720 px/s brisk window drag!
+                    capInfo.Rect=capRect;
+                    SetWindowEdge(capInfo);
+                    Step(new Point(620+i*12,276),now+=dt,dt,1,area,false);
+                    peakBrace=Math.Max(peakBrace,WinRideBrace);
+                    Joint ex; var dp=FacePose(out ex);
+                    for(int k=TailBase+1;k<=TailTip;k++)
+                        Check(Math.Abs((dp[k]-dp[k-1]).Length-(J[k]-J[k-1]).Length)<.02f,"Caption ride stretched tail");
+                }
+                Check(WinPerchStage==WindowPerchStage.Perched && WinCaptionRiding && peakBrace>.45f &&
+                      Math.Abs((X-capX0)-216)<4.0,
+                      "Caption drag ride failed (stage="+WinPerchStage+", riding="+WinCaptionRiding+", brace="+peakBrace+")");
+                cc.Clear(SKColors.Transparent);
+                renderer.Draw(cc,this,160,192,1.45f);
+                drawPanel(0,"1. Caption Drag Ride · Brace",delegate(float x0,float y0) {
+                    var wr=new SKRect(x0+24,y0+205,x0+380,y0+304);
+                    cg.DrawRoundRect(wr,8,8,cWinBody);
+                    cg.Save(); cg.ClipRect(new SKRect(wr.Left,wr.Top,wr.Right,wr.Top+26)); cg.DrawRoundRect(wr,8,8,cWinBar); cg.Restore();
+                    cg.DrawRoundRect(wr,8,8,cStroke);
+                });
+                InputHeld=false;
+                Release(new Point(836,276),now);
+
+                // #2 Interior Work-Area Click: clicking deep inside window keeps cat perched & triggers curious peek
+                int hitsBefore=Hits;
+                Press("L",new Point(860,560),now,0,new IconHitInfo(),false);
+                for(int i=0;i<16;i++) Step(new Point(860,560),now+=dt,dt,1,area,false);
+                Check(WinPerchStage==WindowPerchStage.Perched && Hits==hitsBefore && WinClickPeeking,
+                      "Interior work-area click scared cat off ledge or missed curious peek");
+                cc.Clear(SKColors.Transparent);
+                renderer.Draw(cc,this,160,192,1.45f);
+                drawPanel(1,"2. Interior Click · Curious Peek",delegate(float x0,float y0) {
+                    var wr=new SKRect(x0+24,y0+205,x0+380,y0+304);
+                    cg.DrawRoundRect(wr,8,8,cWinBody);
+                    cg.Save(); cg.ClipRect(new SKRect(wr.Left,wr.Top,wr.Right,wr.Top+26)); cg.DrawRoundRect(wr,8,8,cWinBar); cg.Restore();
+                    cg.DrawRoundRect(wr,8,8,cStroke);
+                });
+                Release(new Point(860,560),now);
+
+                // #5 Ledge Sidestep Yielding + Cozy Ledge Nap
+                double xPreSlide=X;
+                for(int i=1;i<=40;i++) {
+                    Step(new Point((int)Math.Round(xPreSlide-24+i*1.1),capRect.Top+4),now+=dt,dt,1,area,false);
+                }
+                Check(WinPerchStage==WindowPerchStage.Perched && Math.Abs(X-xPreSlide)>45,
+                      "Cat did not sidestep along window ledge to yield to title-bar cursor");
+                // Settle quietly for 23s -> enters cozy ledge nap with drooping lids & gentle purr!
+                for(int i=0;i<60*23;i++) Step(new Point(capRect.Left+420,capRect.Top+320),now+=dt,dt,1,area,false);
+                Check(WinPerchStage==WindowPerchStage.Perched && WinNapWeight>.70f && LiveOpen<.45f && PurrIntensity>.15f,
+                      "Cat did not enter cozy ledge nap after quiet dwell (nap="+WinNapWeight+", open="+LiveOpen+")");
+                cc.Clear(SKColors.Transparent);
+                renderer.Draw(cc,this,160,192,1.45f);
+                drawPanel(5,"5. Ledge Sidestep · Cozy Nap",delegate(float x0,float y0) {
+                    var wr=new SKRect(x0+24,y0+205,x0+380,y0+304);
+                    cg.DrawRoundRect(wr,8,8,cWinBody);
+                    cg.Save(); cg.ClipRect(new SKRect(wr.Left,wr.Top,wr.Right,wr.Top+26)); cg.DrawRoundRect(wr,8,8,cWinBar); cg.Restore();
+                    cg.DrawRoundRect(wr,8,8,cStroke);
+                });
+
+                // #4 Cross-Window 5-Phase Feline Leap: switch foreground to neighboring Window B -> direct CrossHop!
+                SetBreed("orange"); Reset(); X=520; Y=310; now=0;
+                var winA=new WindowEdgeInfo { Valid=true, Hwnd=new IntPtr(0x7001), Rect=new Rectangle(300,260,460,400) };
+                var winB=new WindowEdgeInfo { Valid=true, Hwnd=new IntPtr(0x7002), Rect=new Rectangle(820,280,460,400) };
+                SetWindowEdge(winA);
+                for(int i=0;i<90;i++) Step(new Point(540,266),now+=dt,dt,1,area,false);
+                Check(WinPerchStage==WindowPerchStage.Perched && WindowPerchHwnd==winA.Hwnd,"Expected Perched on Window A");
+                double hopStartX0=X;
+                SetWindowEdge(winB);
+                bool sawCross=false, sawCrouchPhase=false, sawAirStretch=false, sawTouchdownDust=false;
+                float maxCrossLift=0, maxCrossTailJump=0, maxAirSpan=0; int crossPeak=0;
+                Joint prevCTip=new Joint(); bool hasCTip=false;
+                bool capturedMidCross=false;
+                int[] xFrames={1,6,11,17,24,31,37,48};
+                int xIdx=0;
+                string[] xLabels={"1 Perched A","2 Aim & Crouch","3 Push-Off","4 High Bound","5 Catch Reach","6 Touchdown","7 Pivot Sit","8 Perched B"};
+                using(var xSheet=new SKBitmap(1280,240,SKColorType.Bgra8888,SKAlphaType.Premul))
+                using(var xg=new SKCanvas(xSheet))
+                using(var xTile=new SKBitmap(200,200,SKColorType.Bgra8888,SKAlphaType.Premul))
+                using(var xc=new SKCanvas(xTile))
+                using(var xCard=new SKPaint { IsAntialias=true, Color=new SKColor(236,230,221) })
+                using(var xTagBg=new SKPaint { IsAntialias=true, Color=new SKColor(42,38,34,205) })
+                using(var xFont=new SKFont(SKTypeface.FromFamilyName("Segoe UI",SKFontStyle.Bold),11.5f))
+                using(var xTxt=new SKPaint { IsAntialias=true, Color=SKColors.White }) {
+                    xg.Clear(new SKColor(248,246,242));
+                    for(int i=1;i<=90;i++) {
+                        Step(new Point(960,380),now+=dt,dt,1,area,false);
+                        if(WinPerchStage==WindowPerchStage.CrossHop) {
+                            sawCross=true;
+                            maxCrossLift=Math.Max(maxCrossLift,Lift);
+                            if(i<=6 && Math.Abs(X-hopStartX0)<3.0 && Lift==0 && Math.Sin(yaw)>.45)
+                                sawCrouchPhase=true;
+                            if(Lift>25f) {
+                                float span=(J[4]-J[0]).Length;
+                                maxAirSpan=Math.Max(maxAirSpan,span);
+                                if(span>38f) sawAirStretch=true;
+                            }
+                            if(i>30 && Lift==0 && BrakeFx>.15f)
+                                sawTouchdownDust=true;
+                            if(!capturedMidCross && Lift>32f && i>=16) {
+                                capturedMidCross=true;
+                                cc.Clear(SKColors.Transparent);
+                                renderer.Draw(cc,this,160,210,1.32f);
+                                drawPanel(4,"4. Cross-Window Leap (A -> B)",delegate(float x0,float y0) {
+                                    var wa=new SKRect(x0+18,y0+220,x0+188,y0+304);
+                                    var wb=new SKRect(x0+214,y0+230,x0+386,y0+304);
+                                    cg.DrawRoundRect(wa,7,7,cWinBody); cg.DrawRoundRect(wa,7,7,cStroke);
+                                    cg.DrawRoundRect(wb,7,7,cWinBody); cg.DrawRoundRect(wb,7,7,cStroke);
+                                });
+                            }
+                        }
+                        Joint ex; var dp=FacePose(out ex);
+                        for(int k=TailBase+1;k<=TailTip;k++) {
+                            float bl=(dp[k]-dp[k-1]).Length;
+                            Check(bl>4.0f && bl<4.6f,"CrossHop stretched/crushed tail bone ("+bl+")");
+                        }
+                        var lf=new Renderer.EarFrame(dp,0);
+                        var rt=new Renderer.EarFrame(dp,1);
+                        Check(Math.Abs((lf.Root-rt.Root).Length-23.52f)<.06f &&
+                              Math.Abs((lf.Tip-lf.Root).Length-20.046f)<.06f &&
+                              Math.Abs((rt.Tip-rt.Root).Length-20.046f)<.06f,"CrossHop distorted ear geometry");
+                        if(hasCTip && (dp[TailTip]-prevCTip).Length>maxCrossTailJump) { crossPeak=i; maxCrossTailJump=(dp[TailTip]-prevCTip).Length; }
+                        prevCTip=dp[TailTip]; hasCTip=true;
+                        if(xIdx<xFrames.Length && i==xFrames[xIdx]) {
+                            float x0=8+xIdx*159;
+                            xg.DrawRoundRect(x0,12,151,216,12,12,xCard);
+                            // Subtle mock ledge bar at bottom of card
+                            var bar=new SKRect(x0+14,174,x0+137,212);
+                            xg.DrawRoundRect(bar,6,6,cWinBody);
+                            xg.DrawRoundRect(bar,6,6,cStroke);
+                            xc.Clear(SKColors.Transparent);
+                            renderer.Draw(xc,this,100,152,1.02f);
+                            xg.DrawBitmap(xTile,new SKRect(8,8,192,192),new SKRect(x0+4,26,x0+147,204));
+                            xg.DrawRoundRect(x0+8,19,108,19,6,6,xTagBg);
+                            xg.DrawText(xLabels[xIdx],x0+13,32,xFont,xTxt);
+                            xIdx++;
+                        }
+                    }
+                    using(var xPng=xSheet.Encode(SKEncodedImageFormat.Png,100))
+                    using(var xs=File.Create(file+".cross-hop.png")) xPng.SaveTo(xs);
+                }
+                Check(sawCross && maxCrossLift>36f && WinPerchStage==WindowPerchStage.Perched && WindowPerchHwnd==winB.Hwnd,
+                      "Cross-window parabolic leap failed to land on Window B (lift="+maxCrossLift+", stage="+WinPerchStage+")");
+                Check(sawCrouchPhase,"CrossHop missing Phase 1 aim & crouch on Window A");
+                Check(sawAirStretch,"CrossHop missing stretched airborne feline bound (maxSpan="+maxAirSpan+")");
+                Check(sawTouchdownDust,"CrossHop missing cushioned touchdown dust on Window B");
+                Check(maxCrossTailJump<16.5f,"Cross-window leap tail popped at "+crossPeak+" (maxJump="+maxCrossTailJump+")");
+
+                // #3A Maximized TaskbarTop perch
+                SetBreed("ragdoll"); Reset(); X=900; Y=1280; now=0;
+                SetWindowEdge(fbTb);
+                for(int i=0;i<110;i++) Step(new Point(900,1380),now+=dt,dt,1,area,false);
+                Check(WinPerchStage==WindowPerchStage.Perched && WinPerchAnchor==PerchAnchorKind.TaskbarTop &&
+                      Math.Abs(Y-(1392-4.5))<2.5,"Maximized TaskbarTop fallback perch failed");
+                cc.Clear(SKColors.Transparent);
+                renderer.Draw(cc,this,160,206,1.45f);
+                drawPanel(2,"3A. Maximized · Taskbar Perch",delegate(float x0,float y0) {
+                    cg.DrawRect(x0+12,y0+220,380,46,cTaskbar);
+                });
+
+                // #3B Maximized EdgePeek (left monitor edge)
+                SetBreed("calico"); Reset(); X=110; Y=560; now=0;
+                SetWindowEdge(fbEdge);
+                for(int i=0;i<110;i++) Step(new Point(35,560),now+=dt,dt,1,area,false);
+                Check(WinPerchStage==WindowPerchStage.Perched && WinPerchAnchor==PerchAnchorKind.EdgePeek && X<=42,
+                      "Maximized EdgePeek fallback failed");
+                cc.Clear(SKColors.Transparent);
+                renderer.Draw(cc,this,118,200,1.45f);
+                drawPanel(3,"3B. Maximized · Side Edge Peek",delegate(float x0,float y0) {
+                    cg.DrawRect(x0+16,y0+40,46,260,cTaskbar);
+                });
+
+                // #6 Fullscreen Quiet Mode: hops off perch, retreats from subtitle/center zone to quiet corner, suppresses Daily
+                SetBreed("black"); Reset(); X=1280; Y=1260; now=0;
+                SetWindowEdge(new WindowEdgeInfo { FullscreenApp=true });
+                for(int i=0;i<60*8;i++) {
+                    Step(new Point(1280,1260),now+=dt,dt,1,area,false);
+                    Check(activity!=Activity.Daily && activity!=Activity.RubIn && !WindowPerched,
+                          "Fullscreen quiet mode allowed distracting idle or perch");
+                }
+                Check(FullscreenQuiet && (X<110 || X>area.Right-110) && Y<150,
+                      "Fullscreen quiet mode did not retreat from center/subtitle zone to quiet corner (X="+X+", Y="+Y+")");
+
+                // #6B Going idle in the middle of a maximized browser page (TaskbarTop / EdgePeek fallback active)
+                //     must NOT yank the cat away to the taskbar or screen edge — it stays calmly with the user!
+                SetBreed("orange"); Reset(); X=1220; Y=720; now=0;
+                SetWindowEdge(fbTb);
+                for(int i=0;i<60*6;i++) Step(new Point(1280,720),now+=dt,dt,1,area,false);
+                Check(!WindowPerched && !FullscreenQuiet && (activity==Activity.Sit || activity==Activity.Daily || activity==Activity.Turn),
+                      "Cat retreated away when going idle in middle of maximized browser (perched="+WinPerchStage+", fs="+FullscreenQuiet+", act="+activity+")");
+                SetBreed("calico"); Reset(); X=1220; Y=720; now=0;
+                SetWindowEdge(fbEdge);
+                for(int i=0;i<60*6;i++) Step(new Point(1280,720),now+=dt,dt,1,area,false);
+                Check(!WindowPerched && !FullscreenQuiet && (activity==Activity.Sit || activity==Activity.Daily || activity==Activity.Turn),
+                      "Cat retreated to side edge when going idle in middle of maximized browser (perched="+WinPerchStage+", act="+activity+")");
+
+                // #4B Real-desktop Click-to-CrossHop across a wide ~700px gap:
+                // Moving cursor from Window A toward Window B must NOT prematurely drop the cat,
+                // and clicking Window B while LMB is held must immediately launch CrossHop A -> B!
+                SetBreed("siamese"); Reset(); X=380; Y=310; now=0;
+                var clickWinA=new WindowEdgeInfo { Valid=true, Hwnd=new IntPtr(0x7101), Rect=new Rectangle(160,260,560,420) };
+                var clickWinB=new WindowEdgeInfo { Valid=true, Hwnd=new IntPtr(0x7102), Rect=new Rectangle(860,280,560,420) };
+                SetWindowEdge(clickWinA);
+                for(int i=0;i<90;i++) Step(new Point(400,266),now+=dt,dt,1,area,false);
+                Check(WinPerchStage==WindowPerchStage.Perched && WindowPerchHwnd==clickWinA.Hwnd,"Expected Perched on Window A before click CrossHop");
+                // Move cursor out of Window A toward Window B for 12 frames (~420 px/s, 0.20s) -> farSweep grace keeps cat perched!
+                for(int i=1;i<=12;i++) Step(new Point(740+i*7,420),now+=dt,dt,1,area,false);
+                Check(WinPerchStage==WindowPerchStage.Perched && WindowPerchHwnd==clickWinA.Hwnd,"farSweep prematurely dropped cat while moving to click Window B");
+                // Click Window B (while foreground OS focus is still Window A for 2 frames and LMB stays held for 5 frames!)
+                Press("L",new Point(1080,420),now,0,new IconHitInfo(),false,clickWinB);
+                Check(WinPerchStage==WindowPerchStage.CrossHop && WindowPerchHwnd==clickWinB.Hwnd,
+                      "Clicking neighboring Window B did not immediately launch CrossHop");
+                float maxClickCrossLift=0, maxClickCrossTailJump=0;
+                Joint prevCCTip=new Joint(); bool hasCCTip=false;
+                for(int i=1;i<=90;i++) {
+                    InputHeld=(i<=5);
+                    SetWindowEdge(i<=2?clickWinA:clickWinB);
+                    Step(new Point(1080,420),now+=dt,dt,1,area,false);
+                    if(WinPerchStage==WindowPerchStage.CrossHop) maxClickCrossLift=Math.Max(maxClickCrossLift,Lift);
+                    Joint ex; var dp=FacePose(out ex);
+                    for(int k=TailBase+1;k<=TailTip;k++)
+                        Check(Math.Abs((dp[k]-dp[k-1]).Length-(J[k]-J[k-1]).Length)<.02f,"Click CrossHop stretched tail bone");
+                    var lf=new Renderer.EarFrame(dp,0);
+                    var rt=new Renderer.EarFrame(dp,1);
+                    Check(Math.Abs((lf.Root-rt.Root).Length-23.52f)<.06f &&
+                          Math.Abs((lf.Tip-lf.Root).Length-20.046f)<.06f &&
+                          Math.Abs((rt.Tip-rt.Root).Length-20.046f)<.06f,"Click CrossHop distorted ear geometry");
+                    if(hasCCTip) maxClickCrossTailJump=Math.Max(maxClickCrossTailJump,(dp[TailTip]-prevCCTip).Length);
+                    prevCCTip=dp[TailTip]; hasCCTip=true;
+                }
+                InputHeld=false;
+                Check(maxClickCrossLift>25f && WinPerchStage==WindowPerchStage.Perched && WindowPerchHwnd==clickWinB.Hwnd,
+                      "Click CrossHop failed to clear gap and land on Window B (lift="+maxClickCrossLift+", stage="+WinPerchStage+")");
+                Check(maxClickCrossTailJump<16.5f,"Click CrossHop tail popped (maxJump="+maxClickCrossTailJump+")");
+
+                // #7 Window companion scroll handling:
+                // Scrolling inside watched Window B keeps cat perched with gentle reading nod/tail response;
+                // scrolling on maximized TaskbarTop work area also stays perched;
+                // scrolling near/on the cat OR outside Window B cancels perch and launches a roll.
+                double perchScrollNow=now;
+                float peakScrollStrength=0;
+                Point winBInterior=new Point(clickWinB.Rect.Left+280,clickWinB.Rect.Top+260);
+                Scroll(-120,perchScrollNow,winBInterior);
+                Check(WinPerchStage==WindowPerchStage.Perched && rolling==0,"Scrolling inside watched window knocked cat off perch");
+                for(int i=1;i<=10;i++) {
+                    Step(winBInterior,perchScrollNow+=dt,dt,1,area,false);
+                    peakScrollStrength=Math.Max(peakScrollStrength,WinScrollStrength);
+                    Joint ex; var dp=FacePose(out ex);
+                    for(int k=TailBase+1;k<=TailTip;k++) {
+                        float bl=(dp[k]-dp[k-1]).Length;
+                        Check(bl>4.0f && bl<4.6f,"Perch scroll stretched/crushed tail bone ("+bl+")");
+                    }
+                }
+                Check(peakScrollStrength>.20f,"Perch scroll did not trigger reading-follow reaction (strength="+peakScrollStrength+")");
+                Scroll(120,perchScrollNow,winBInterior);
+                Check(WinPerchStage==WindowPerchStage.Perched && rolling==0,"Scrolling up inside watched window knocked cat off perch");
+                for(int i=1;i<=6;i++) Step(winBInterior,perchScrollNow+=dt,dt,1,area,false);
+                // Scroll near cat -> must detach & roll
+                Point nearCatPt=new Point((int)Math.Round(X+10),(int)Math.Round(Y+5));
+                Scroll(-120,perchScrollNow,nearCatPt);
+                Check(WinPerchStage==WindowPerchStage.None && rolling>0,"Scrolling near cat while perched did not trigger roll");
+                // Re-perch on maximized TaskbarTop and verify scrolling work area stays perched
+                SetBreed("ragdoll"); Reset(); X=900; Y=1280; now=0;
+                SetWindowEdge(fbTb);
+                for(int i=0;i<110;i++) Step(new Point(900,1380),now+=dt,dt,1,area,false);
+                Check(WinPerchStage==WindowPerchStage.Perched && WinPerchAnchor==PerchAnchorKind.TaskbarTop,"Expected TaskbarTop perch for scroll check");
+                Scroll(-120,now,new Point(900,700));
+                Check(WinPerchStage==WindowPerchStage.Perched && rolling==0,"Scrolling above taskbar knocked cat off TaskbarTop perch");
+                // Re-perch on WindowTop and verify scrolling outside window detaches & rolls
+                SetBreed("orange"); Reset(); X=380; Y=310; now=0;
+                SetWindowEdge(clickWinA);
+                for(int i=0;i<90;i++) Step(new Point(400,266),now+=dt,dt,1,area,false);
+                Check(WinPerchStage==WindowPerchStage.Perched,"Expected WindowTop perch before outside-scroll check");
+                Scroll(-120,now,new Point(1500,900));
+                Check(WinPerchStage==WindowPerchStage.None && rolling>0,"Scrolling outside watched window did not trigger roll");
+
+                using(var png=cSheet.Encode(SKEncodedImageFormat.Png,100))
+                using(var stream=File.Create(file+".window-companion.png")) png.SaveTo(stream);
+            }
+
+            // 5B. Multi-Species Ledge Sidestep Locomotion Check & 4x5 Contact Sheet
+            //     Verifies Cat (ragdoll), Dog (golden), Hamster, and Rabbit turn, rise, walk/trot/scurry/hop,
+            //     turn back, and reseat smoothly along WindowTop with invariant geometry.
+            string[] sideKeys={"ragdoll","golden","hamster","rabbit"};
+            string[] sideNames={"Cat (Ragdoll)","Dog (Golden)","Hamster","Rabbit"};
+            string[] sideStages={"1 Seated","2 Turn/Rise","3 Mid-Stride","4 Turn Back","5 Reseated"};
+            using(var sSheet=new SKBitmap(1280,860,SKColorType.Bgra8888,SKAlphaType.Premul))
+            using(var sg=new SKCanvas(sSheet))
+            using(var sTile=new SKBitmap(240,210,SKColorType.Bgra8888,SKAlphaType.Premul))
+            using(var sc=new SKCanvas(sTile))
+            using(var sCard=new SKPaint { IsAntialias=true, Color=new SKColor(236,230,221) })
+            using(var sBar=new SKPaint { IsAntialias=true, Color=new SKColor(206,214,226) })
+            using(var sBarEdge=new SKPaint { IsAntialias=true, IsStroke=true, StrokeWidth=1.5f, Color=new SKColor(120,132,148) })
+            using(var sTagBg=new SKPaint { IsAntialias=true, Color=new SKColor(42,38,34,205) })
+            using(var sFont=new SKFont(SKTypeface.FromFamilyName("Segoe UI",SKFontStyle.Bold),11.5f))
+            using(var sTxt=new SKPaint { IsAntialias=true, Color=SKColors.White }) {
+                sg.Clear(new SKColor(248,246,242));
+                var wideWin=new WindowEdgeInfo { Valid=true, Hwnd=new IntPtr(0x7301), Rect=new Rectangle(240,280,760,400) };
+                for(int r=0;r<sideKeys.Length;r++) {
+                    string key=sideKeys[r];
+                    SetBreed(key);
+                    Check(breed.Key==key,"Unknown breed key in sidestep check: "+key);
+                    Reset(); X=600; Y=330; now=0;
+                    SetWindowEdge(wideWin);
+                    for(int i=0;i<95;i++) Step(new Point(600,286),now+=dt,dt,1,area,false);
+                    Check(WinPerchStage==WindowPerchStage.Perched,"Expected Perched before sidestep check for "+key);
+                    // Wait slightly so tail fully drapes before capturing frame 0
+                    for(int i=0;i<35;i++) Step(new Point(600,480),now+=dt,dt,1,area,false);
+
+                    double x0=X;
+                    double maxAbsYaw=0, maxWalk=0;
+                    float sMinHeadY=999f, sMaxHeadY=-999f, maxTipJump=0;
+                    Joint prevTip=new Joint(); bool hasTip=false;
+                    bool[] captured=new bool[5];
+
+                    Action<int,string> snap=delegate(int col,string lbl) {
+                        float cx=14+col*252, cy=14+r*211;
+                        sg.DrawRoundRect(cx,cy,240,198,12,12,sCard);
+                        var ledge=new SKRect(cx+18,cy+156,cx+222,cy+188);
+                        sg.DrawRoundRect(ledge,6,6,sBar);
+                        sg.DrawRoundRect(ledge,6,6,sBarEdge);
+                        sc.Clear(SKColors.Transparent);
+                        renderer.Draw(sc,this,120,162,1.25f);
+                        sg.DrawBitmap(sTile,new SKRect(8,8,232,202),new SKRect(cx+4,cy+10,cx+236,cy+190));
+                        sg.DrawRoundRect(cx+8,cy+8,162,20,6,6,sTagBg);
+                        sg.DrawText(sideNames[r]+" · "+lbl,cx+14,cy+22,sFont,sTxt);
+                    };
+
+                    snap(0,sideStages[0]); captured[0]=true;
+                    int totalSteps=48+85;
+                    for(int i=1;i<=totalSteps;i++) {
+                        Point cur=i<=48
+                            ? new Point((int)Math.Round(x0-24+i*1.1),wideWin.Rect.Top+4)
+                            : new Point(wideWin.Rect.Left+380,wideWin.Rect.Top+320);
+                        Step(cur,now+=dt,dt,1,area,false);
+                        Check(WinPerchStage==WindowPerchStage.Perched,"Lost perch during ledge sidestep for "+key+" at "+i);
+                        maxAbsYaw=Math.Max(maxAbsYaw,Math.Abs(WinSidestepYaw));
+                        maxWalk=Math.Max(maxWalk,WinSidestepWalk);
+                        Joint ex; var dp=FacePose(out ex);
+                        if(WinSidestepWalk>.35) {
+                            sMinHeadY=Math.Min(sMinHeadY,dp[4].Y);
+                            sMaxHeadY=Math.Max(sMaxHeadY,dp[4].Y);
+                        }
+                        if(key=="ragdoll") {
+                            for(int k=TailBase+1;k<=TailTip;k++) {
+                                float bl=(dp[k]-dp[k-1]).Length;
+                                Check(bl>4.0f && bl<4.6f,"Ledge sidestep stretched/crushed tail bone ("+bl+")");
+                            }
+                            var lf=new Renderer.EarFrame(dp,0);
+                            var rt=new Renderer.EarFrame(dp,1);
+                            Check(Math.Abs((lf.Root-rt.Root).Length-23.52f)<.06f &&
+                                  Math.Abs((lf.Tip-lf.Root).Length-20.046f)<.06f &&
+                                  Math.Abs((rt.Tip-rt.Root).Length-20.046f)<.06f,"Ledge sidestep distorted ear geometry");
+                            if(hasTip) maxTipJump=Math.Max(maxTipJump,(dp[TailTip]-prevTip).Length);
+                            prevTip=dp[TailTip]; hasTip=true;
+                        }
+                        if(!captured[1] && i>=4 && Math.Abs(WinSidestepYaw)>.45) { snap(1,sideStages[1]); captured[1]=true; }
+                        if(!captured[2] && i>=20 && WinSidestepWalk>.65) { snap(2,sideStages[2]); captured[2]=true; }
+                        if(!captured[3] && captured[2] && !WinSidestepping && Math.Abs(WinSidestepYaw)>.15 && Math.Abs(WinSidestepYaw)<.95) { snap(3,sideStages[3]); captured[3]=true; }
+                    }
+                    if(!captured[1]) snap(1,sideStages[1]);
+                    if(!captured[2]) snap(2,sideStages[2]);
+                    if(!captured[3]) snap(3,sideStages[3]);
+                    snap(4,sideStages[4]);
+                    Check(Math.Abs(X-x0)>45,"Insufficient ledge sidestep travel for "+key+" (dx="+(X-x0)+")");
+                    Check(maxAbsYaw>.65 && maxWalk>.55,"Ledge sidestep did not turn & walk for "+key+" (yaw="+maxAbsYaw+", walk="+maxWalk+")");
+                    Check(Math.Abs(WinSidestepYaw)<.08 && WinSidestepWalk<.08,
+                          "Ledge sidestep did not return to seated front pose for "+key+" (yaw="+WinSidestepYaw+", walk="+WinSidestepWalk+")");
+                    if(key=="ragdoll")
+                        Check(maxTipJump<15.5f,"Cat ledge sidestep tail popped (maxJump="+maxTipJump+")");
+                    if(key=="rabbit")
+                        Check(sMaxHeadY-sMinHeadY>4.0f,"Rabbit ledge hop missing vertical apex (delta="+(sMaxHeadY-sMinHeadY)+")");
+                }
+                using(var sPng=sSheet.Encode(SKEncodedImageFormat.Png,100))
+                using(var ss=File.Create(file+".ledge-sidestep.png")) sPng.SaveTo(ss);
+            }
+
+            // 6. Roll Animation Overhaul Check (Forward & Backward across Right/Left/Front/Back)
+            //    + 4-Row Multi-Direction High-Res Visual Comparison Sheet
+            SetWindowEdge(new WindowEdgeInfo());
+            SetBreed("orange");
+            int[] stripFrames={1,3,6,9,12,15,19,24};
+            int[] halfFrames={5,9,13,19};
+            string[] fullLabels={"1 Takeoff","2 Tuck","3 Ascend","4 Crest Arc","5 Mid Spin","6 Descend","7 Landing Dust","8 Settled"};
+            string[] halfLabelsFwd={"Fwd Ascend","Fwd Crest","Fwd Descend","Fwd Land"};
+            string[] halfLabelsBwd={"Bwd Ascend","Bwd Crest","Bwd Descend","Bwd Land"};
+            int[][] dirCases={
+                new[]{1,0},   // Right  (facing +X)
+                new[]{-1,0},  // Left   (facing -X)
+                new[]{0,1},   // Front  (facing +Z)
+                new[]{0,-1}   // Back   (facing -Z)
+            };
+            string[] dirNames={"Right","Left","Front","Back"};
+            float peakRollLift=0, minRollOpen=2f, peakRollFx=0, postRollBrake=0;
+
+            using(var rSheet=new SKBitmap(1280,860,SKColorType.Bgra8888,SKAlphaType.Premul))
+            using(var rg=new SKCanvas(rSheet))
+            using(var rTile=new SKBitmap(200,200,SKColorType.Bgra8888,SKAlphaType.Premul))
+            using(var rc=new SKCanvas(rTile))
+            using(var rCard=new SKPaint { IsAntialias=true, Color=new SKColor(236,230,221) })
+            using(var rTagBg=new SKPaint { IsAntialias=true, Color=new SKColor(42,38,34,205) })
+            using(var rBannerBg=new SKPaint { IsAntialias=true, Color=new SKColor(72,64,56,225) })
+            using(var rFont=new SKFont(SKTypeface.FromFamilyName("Segoe UI",SKFontStyle.Bold),11.5f))
+            using(var rTxt=new SKPaint { IsAntialias=true, Color=SKColors.White }) {
+                rg.Clear(new SKColor(248,246,242));
+                Action<int,int,string,int> drawRollCell=delegate(int row,int col,string label,int drawW) {
+                    float y0=28+row*208;
+                    float x0=8+col*159;
+                    rg.DrawRoundRect(x0,y0,151,188,12,12,rCard);
+                    rg.DrawBitmap(rTile,new SKRect(12,12,188,188),new SKRect(x0+2,y0+14,x0+149,y0+182));
+                    rg.DrawRoundRect(x0+8,y0+7,drawW,19,6,6,rTagBg);
+                    rg.DrawText(label,x0+13,y0+20,rFont,rTxt);
+                };
+                string[] banners={
+                    "ROW 1 · Facing RIGHT — Forward Roll (Scroll -120) · CW tapered ribbons, dust ahead of front paws",
+                    "ROW 2 · Facing RIGHT — Backward Roll (Scroll +120) · CCW tapered ribbons, dust behind hind paws",
+                    "ROW 3 · Facing LEFT — Forward (cols 1-4, CCW) & Backward (cols 5-8, CW) · mirrored direction",
+                    "ROW 4 · Facing FRONT — Forward (cols 1-4) & Backward (cols 5-8) · 3D depth-sorted side ribbons"
+                };
+                for(int r=0;r<4;r++) {
+                    float by=6+r*208;
+                    rg.DrawRoundRect(8,by,1264,19,5,5,rBannerBg);
+                    rg.DrawText(banners[r],16,by+13.5f,rFont,rTxt);
+                }
+
+                for(int dc=0;dc<dirCases.Length;dc++) {
+                    int fx=dirCases[dc][0], fz=dirCases[dc][1];
+                    Point settlePt=new Point(752+fx*58,600+fz*52);
+                    for(int pass=0;pass<2;pass++) {
+                        int wheelDelta=pass==0?-120:120;
+                        int expectedDir=pass==0?1:-1;
+                        Reset(); X=752; Y=600; now=0;
+                        for(int i=0;i<36;i++) Step(settlePt,now+=dt,dt,1,area,false);
+                        double rX0=X, rY0=Y;
+                        double prevTurnU=-1;
+                        float localLift=0, localOpen=2f, localFx=0, localBrake=0;
+                        Scroll(wheelDelta,now);
+                        Check(rolling>0 && RollFxDir==expectedDir,
+                              "Wrong RollFxDir for "+dirNames[dc]+" pass="+pass+" (got "+RollFxDir+")");
+                        double rYaw=RollFxAngle;
+                        int fullIdx=0, halfIdx=0;
+                        for(int i=1;i<=26;i++) {
+                            Step(settlePt,now+=dt,dt,1,area,false);
+                            localLift=Math.Max(localLift,Lift);
+                            if(rolling>0) {
+                                localOpen=Math.Min(localOpen,LiveOpen);
+                                localFx=Math.Max(localFx,RollFx);
+                                double tu=RollFxTurnU;
+                                if(prevTurnU>=0 && i<=16) {
+                                    if(expectedDir>0) Check(tu>=prevTurnU-1e-4,"Forward RollFxTurnU went backwards ("+prevTurnU+" -> "+tu+")");
+                                    else Check(tu<=prevTurnU+1e-4,"Backward RollFxTurnU went forwards ("+prevTurnU+" -> "+tu+")");
+                                }
+                                prevTurnU=tu;
+                            } else {
+                                localBrake=Math.Max(localBrake,BrakeFx);
+                                Check(!HeadShaking,"Roll landing unexpectedly triggered head shake");
+                            }
+                            Joint ex; var dp=FacePose(out ex);
+                            for(int k=TailBase+1;k<=TailTip;k++) {
+                                float bl=(dp[k]-dp[k-1]).Length;
+                                Check(bl>4.0f && bl<4.6f,"Roll overhaul stretched/crushed tail bone ("+bl+")");
+                            }
+                            var lf=new Renderer.EarFrame(dp,0);
+                            var rt=new Renderer.EarFrame(dp,1);
+                            Check(Math.Abs((lf.Root-rt.Root).Length-23.52f)<.06f &&
+                                  Math.Abs((lf.Tip-lf.Root).Length-20.046f)<.06f &&
+                                  Math.Abs((rt.Tip-rt.Root).Length-20.046f)<.06f,"Roll overhaul distorted ear geometry");
+
+                            bool drawFull=(dc==0);
+                            bool drawHalf=(dc==1 || dc==2);
+                            if(drawFull && fullIdx<stripFrames.Length && i==stripFrames[fullIdx]) {
+                                rc.Clear(SKColors.Transparent);
+                                renderer.Draw(rc,this,100,148,1.12f);
+                                drawRollCell(pass,fullIdx,fullLabels[fullIdx],104);
+                                fullIdx++;
+                            } else if(drawHalf && halfIdx<halfFrames.Length && i==halfFrames[halfIdx]) {
+                                rc.Clear(SKColors.Transparent);
+                                renderer.Draw(rc,this,100,148,1.12f);
+                                int col=pass*4+halfIdx;
+                                drawRollCell(dc+1,col,pass==0?halfLabelsFwd[halfIdx]:halfLabelsBwd[halfIdx],96);
+                                halfIdx++;
+                            }
+                        }
+                        double drift=Length(X-rX0,Y-rY0);
+                        Check(drift<.05,
+                              string.Format(CultureInfo.InvariantCulture,
+                              "Roll drifted position for {0} {1} (drift={2:F3}, yaw={3:F2})",
+                              dirNames[dc],pass==0?"fwd":"bwd",drift,rYaw));
+                        Check(localLift>11f && localOpen<.45f && localFx>.55f && localBrake>.20f,
+                              string.Format(CultureInfo.InvariantCulture,
+                              "Roll overhaul telemetry out of bounds for {0} {1} (lift={2:F1}, open={3:F2}, fx={4:F2}, dust={5:F2})",
+                              dirNames[dc],pass==0?"fwd":"bwd",localLift,localOpen,localFx,localBrake));
+                        if(dc==0 && pass==0) {
+                            peakRollLift=localLift; minRollOpen=localOpen; peakRollFx=localFx; postRollBrake=localBrake;
+                        }
+                    }
+                }
+                using(var png=rSheet.Encode(SKEncodedImageFormat.Png,100))
+                using(var stream=File.Create(file+".roll-v2.png")) png.SaveTo(stream);
+            }
+            Check(peakRollLift>11f && minRollOpen<.45f && peakRollFx>.55f && postRollBrake>.20f,
+                  "Baseline roll telemetry missing");
+
+            // Continuous chained rolling (12 consecutive turns with stationary cursor) must exhibit zero drift.
+            foreach(int wheelDelta in new[]{-120,120}) {
+                Reset(); X=752; Y=600; now=0;
+                Point stayPt=new Point(810,600);
+                for(int i=0;i<36;i++) Step(stayPt,now+=dt,dt,1,area,false);
+                double startX=X, startY=Y;
+                double maxDrift=0;
+                for(int turn=0;turn<12;turn++) {
+                    Scroll(wheelDelta,now);
+                    for(int f=0;f<18;f++) {
+                        Step(stayPt,now+=dt,dt,1,area,false);
+                        maxDrift=Math.Max(maxDrift,Length(X-startX,Y-startY));
+                    }
+                }
+                for(int f=0;f<10;f++) {
+                    Step(stayPt,now+=dt,dt,1,area,false);
+                    maxDrift=Math.Max(maxDrift,Length(X-startX,Y-startY));
+                }
+                Check(maxDrift<.05,
+                      string.Format(CultureInfo.InvariantCulture,
+                      "Continuous 12-turn roll drifted position (wheel={0}, maxDrift={1:F3})",wheelDelta,maxDrift));
+            }
+
             SetWindowEdge(new WindowEdgeInfo());
             SetAudioPeak(0f);
             SetBreed("black");
             SetMood("auto");
+            Reset();
+            // Verify non-cat pets zero Attention during rub/chase/hunt/pounce so stale gaze never twists heads.
+            foreach(string act in new[]{"rub","chase","hunt","pounce"}) {
+                SetBreed("golden"); Reset();
+                Attention=1f;
+                AnimalDaily(act,.5);
+                Check(Attention==0f,"Non-cat AnimalDaily did not clear Attention for "+act);
+            }
+            SetBreed("black");
             Reset();
         }
 
@@ -3026,6 +4638,7 @@ namespace CatCursorLite
             VerifyMoodAndPersonality(area);
             VerifyLivelinessV2(area,renderer,file);
             VerifyWindowPerchAndMusic(area,renderer,file);
+            VerifyBreedHandoff(area,renderer,file);
             new Motion().VerifyTiming(area);
             const string life="PASS 300 ms roll, all 13 daily actions, sleep and wake, six virtual pointer strikes at three locations, 3D yarn rolling/squash/settle, interruption and held buttons.";
             return "PASS window top-edge perching (DWM eligibility, HopUp/Perched/HopDown, dangling tail, drag ride, ledge petting) & system audio beat rhythm (ding rejection, 120 BPM groove, ♪ notes, silence settle)."+Environment.NewLine+

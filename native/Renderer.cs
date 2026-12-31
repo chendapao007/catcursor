@@ -22,6 +22,9 @@ namespace CatCursorLite
         readonly SKPath path=new SKPath();
         Joint[] j;
         float scale;
+        bool drawingHandoff;
+        bool bongoUnified;
+        float bongoDeskY0, bongoDeskSlope;
         static float Y(Joint p) { return p.Z*S-p.Y*C; }
         static float Z(Joint p) { return p.Z*C+p.Y*S; }
         static float Sq(float a) { return a*a; }
@@ -45,7 +48,7 @@ namespace CatCursorLite
                     if(d< -5) continue;
                     float old=field[idx];
                     // Smooth the seam between volumes, but leave space between feet.
-                    float k=part==0 ? 3.6f : part==6 ? 2.9f : part>=7 ? 1.1f : 1.25f;
+                    float k=part==0 ? 3.6f : part==6 ? 2.9f : (bongoUnified && (part==1 || part==2)) ? 2.4f : part>=7 ? 1.1f : 1.25f;
                     float h=Math.Max(k-Math.Abs(old-d),0);
                     field[idx]=Math.Max(old,d)+h*h/(4*k);
                     if(breed.Pattern!=CoatPattern.Solid && q<=1.45f) RecordCoatPixel(idx,col,row,part,z,height,q);
@@ -95,6 +98,74 @@ namespace CatCursorLite
             float stretch=(float)Math.Pow(28/Math.Max(8,(j[2]-j[0]).Length),.25);
             stretch=Math.Max(.93f,Math.Min(1.13f,stretch));
             float pelv=breed.PelvisR, chst=breed.ChestR, nck=breed.NeckR, pw=breed.PawR;
+            if(bongoUnified) {
+                // Stage A: Behind-desk body (spine, tail, skull, ears). Back legs stay occluded behind desk.
+                for(int i=0;i<=6;i++) {
+                    float t=i/6f;
+                    Ball(0,Joint.Curve(j[0],j[1],j[2],t),stretch*(Lerp(pelv,chst,t)-.4f*t*(1-t)));
+                }
+                for(int i=1;i<=4;i++) {
+                    float t=i/4f;
+                    Ball(0,Joint.Curve(j[2],j[3],j[4],t),Lerp(chst*stretch,nck,(float)Math.Sqrt(t)));
+                }
+                float bt0=breed.TailR0, bt1=breed.TailR1;
+                if(breed.Kind==AnimalKind.Rabbit) Ball(5,j[40],7);
+                else if(breed.Kind!=AnimalKind.Hamster) for(int i=0;i<=24;i++) {
+                    int n=28+i/2;
+                    float t=i/24f;
+                    Ball(5,i%2==0?j[n]:Joint.Mix(j[n],j[n+1],.5f),Lerp(bt0,bt1,t)-.4f*t*(1-t));
+                }
+                float bsx=breed.SkullX, bsy=breed.SkullY, bsz=breed.SkullZ;
+                Ellipsoid(6,j[4],j[5]*bsx,j[6]*bsy,j[7]*bsz);
+                if(breed.Kind!=AnimalKind.Cat) AnimalHead();
+                else for(int e=0;e<2;e++) {
+                    var ear=new EarFrame(j,e);
+                    for(int r=1;r<5;r++) {
+                        float u=r/5f;
+                        Ellipsoid(6,Joint.Mix(j[4],ear.Root,u),j[5]*Lerp(bsx,10.6f,u),
+                            j[6]*Lerp(bsy,3,u),j[7]*Lerp(bsz,9,u));
+                    }
+                    for(int i=0;i<=12;i++) {
+                        float t=i/12f, down=25*t;
+                        Joint p=Joint.Mix(ear.Tip,ear.Root,t);
+                        float r=(float)Math.Pow(1-Math.Pow(1-down/34,1.76),.86);
+                        Ellipsoid((byte)(7+e),p,ear.Right*(1+11.5f*r),ear.Up*(1.6f+.045f*down),ear.Forward*(1+9.5f*r));
+                    }
+                }
+                // Stage B: Sub-pixel desk plane occlusion on behind-desk body ONLY before welding front arms.
+                bool hasCoat=breed.Pattern!=CoatPattern.Solid;
+                for(int row=0;row<H;row++) {
+                    float my=row-Oy;
+                    int idx=row*W;
+                    for(int col=0;col<W;col++,idx++) {
+                        float dy=bongoDeskY0+(col-Ox)*bongoDeskSlope;
+                        float clip=dy-my;
+                        if(field[idx]>clip) field[idx]=clip;
+                        if(my>dy+.5f) {
+                            depth[idx]=-1000;
+                            owner[idx]=0;
+                            if(hasCoat) { coatScore[idx]=-1e9f; coatOwner[idx]=255; }
+                        }
+                    }
+                }
+                // Stage C: Front arms welded deep into chest above desk and draping cleanly over desk/mouse/keyboard.
+                for(byte n=0;n<2;n++) {
+                    int k=8+n*5;
+                    Joint a=Joint.Mix(j[k],j[2],.30f),paw=j[k+2];
+                    Joint b=j[k+1]*1.7f-(j[k]+paw)*.35f;
+                    for(int i=0;i<=10;i++) {
+                        float t=i/10f;
+                        Ball((byte)(n+1),Joint.Curve(a,b,paw,t),Lerp(8.4f,pw*1.14f,t));
+                    }
+                    Joint d=j[k+4].Unit,side=new Joint(d.Z,0,-d.X).Unit;
+                    Joint up=new Joint(-d.X*d.Y,1-d.Y*d.Y,-d.Y*d.Z).Unit;
+                    float fp=pw/5.1f*1.16f;
+                    byte pawPart=breed.Kind==AnimalKind.Hamster || breed.Kind==AnimalKind.Rabbit
+                        ? (byte)11 : (byte)(n+1);
+                    Ellipsoid(pawPart,j[k+3],d*(7*fp),side*(5.4f*fp),up*(4.6f*fp));
+                }
+                return;
+            }
             for(int i=0;i<=6;i++) {
                 float t=i/6f;
                 Ball(0,Joint.Curve(j[0],j[1],j[2],t),stretch*(Lerp(pelv,chst,t)-.4f*t*(1-t)));
@@ -114,7 +185,13 @@ namespace CatCursorLite
                 Joint d=j[k+4].Unit,side=new Joint(d.Z,0,-d.X).Unit;
                 Joint up=new Joint(-d.X*d.Y,1-d.Y*d.Y,-d.Y*d.Z).Unit;
                 float fp=pw/5.1f;
-                Ellipsoid((byte)(n+1),j[k+3],d*(7*fp),side*(5.2f*fp),up*(4.5f*fp));
+                if(breed.Kind==AnimalKind.Rabbit && n>=2) {
+                    Ball((byte)(n+1),Joint.Mix(a,j[k+1],.47f),10);
+                    d=d*1.5f;
+                }
+                byte pawPart=breed.Kind==AnimalKind.Hamster || breed.Kind==AnimalKind.Rabbit
+                    ? (byte)11 : (byte)(n+1);
+                Ellipsoid(pawPart,j[k+3],d*(7*fp),side*(5.2f*fp),up*(4.5f*fp));
             }
             float t0=breed.TailR0, t1=breed.TailR1;
             if(breed.Kind==AnimalKind.Rabbit) Ball(5,j[40],7);
@@ -224,13 +301,25 @@ namespace CatCursorLite
 
         void DrawSkin(SKCanvas g)
         {
+            DrawSkin(g,null);
+        }
+
+        void DrawSkin(SKCanvas g,SKPath borderClip)
+        {
             for(int i=0;i<field.Length;i++) { field[i]=-10;depth[i]=-1000;owner[i]=0; }
             ResetCoatTile();
             Body();
             Contour();
             ink.Color=breed.Fur;
             rim.Color=breed.Rim;
-            g.DrawPath(skin,border);
+            if(borderClip!=null) {
+                g.Save();
+                g.ClipPath(borderClip,SKClipOperation.Intersect,true);
+                g.DrawPath(skin,border);
+                g.Restore();
+            } else {
+                g.DrawPath(skin,border);
+            }
             g.DrawPath(skin,ink);
             if(breed.Kind!=AnimalKind.Cat) AnimalColors(g);
             else if(breed.Pattern!=CoatPattern.Solid) PaintCoatPattern(g);
@@ -258,8 +347,32 @@ namespace CatCursorLite
             g.DrawPath(path,rim);
         }
 
+        internal void DrawBongoUnified(SKCanvas canvas,Motion pose,float deskY0,float deskSlope,SKPath borderClip)
+        {
+            Joint expression;
+            bongoUnified=true;
+            bongoDeskY0=deskY0;
+            bongoDeskSlope=deskSlope;
+            try {
+                breed=pose.Breed;
+                scale=1f;
+                j=pose.FacePose(out expression);
+                DrawSkin(canvas,borderClip);
+                Eye(canvas,1,pose,expression);
+                Eye(canvas,-1,pose,expression);
+                if(breed.Kind==AnimalKind.Cat) Mouth(canvas,expression.Y);
+                else AnimalMouth(canvas,expression.Y);
+            } finally {
+                bongoUnified=false;
+            }
+        }
+
         public void Draw(SKCanvas canvas,Motion pose,float x,float y,float size)
         {
+            if(pose.HandoffActive && !drawingHandoff) {
+                DrawHandoff(canvas,pose,x,y,size);
+                return;
+            }
             Joint expression;
             breed=pose.Breed;
             scale=size; j=pose.FacePose(out expression);
@@ -267,6 +380,7 @@ namespace CatCursorLite
             canvas.Save();
             canvas.Translate(x,y);
             canvas.Scale(size);
+            DrawMusicStageBack(canvas,pose);
             bool onLedge=pose.WinPerchStage==WindowPerchStage.Perched;
             for(int i=0;i<7 && !pose.Pulling && !onLedge;i++) {
                 float radius=15+i*2;
@@ -284,10 +398,12 @@ namespace CatCursorLite
             if(pose.ParcelStage!=0 && !pose.ParcelInFront) DrawIconParcel(canvas,pose);
             canvas.Save();
             canvas.Translate(0,-pose.Lift);
+            DrawRollArcs(canvas,pose,false);
             DrawSkin(canvas);
             Eye(canvas,1,pose,expression);
             Eye(canvas,-1,pose,expression);
-            Mouth(canvas,expression.Y);
+            if(breed.Kind==AnimalKind.Cat) Mouth(canvas,expression.Y);
+            else AnimalMouth(canvas,expression.Y);
             if(pose.Stars>0) {
                 eye.Color=new SKColor(247,185,48,(byte)(255*pose.Stars));
                 eye.StrokeWidth=1.7f;
@@ -305,7 +421,7 @@ namespace CatCursorLite
                     canvas.DrawPath(path,eye);
                 }
             }
-            DrawIdleMarks(canvas,pose);
+            DrawIdleMarks(canvas,pose); DrawRollArcs(canvas,pose,true);
             DrawSweatDrops(canvas,pose);
             DrawAlertMark(canvas,pose);
             DrawControlMarks(canvas,pose);

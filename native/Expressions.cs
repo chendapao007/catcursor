@@ -12,8 +12,9 @@ namespace CatCursorLite
         const double CameraSin=.3746066,CameraCos=.92718385;
         public const float EyeTravel=.18f;
         double neckYaw,neckPitch;
+        internal bool bongoPoseActive;
         const int VoiceChannels=7;
-        readonly Joint[] voice=new Joint[21*VoiceChannels];
+        readonly Joint[] voice;
         readonly Joint[] displayed=new Joint[EarStart+2];
 
         void LookAt(Point p,double dt,double scale)
@@ -40,8 +41,11 @@ namespace CatCursorLite
             double side=Dot(v,J[5]),up=Dot(v,J[6]),forward=Dot(v,J[7]);
             double az=Math.Atan2(side,forward),el=Math.Atan2(up,Length(side,forward));
             double strength=dodging>0?0:Attention*Smooth(Length(v.X,Project(v))/12);
-            double turn=ClampAngle(.82*az,1.02)*strength;
-            double tilt=ClampAngle(.77*el,.56)*strength;
+            // Soften neck pull toward a distant stationary cursor while deeply immersed in music.
+            double musicRelax=(musicStage>.25 && Resting && winPerchStage==WindowPerchStage.None)
+                ?(1.0-.52*Smooth((musicStage-.25)/.60)):1.0;
+            double turn=ClampAngle(.82*az,1.02)*strength*musicRelax;
+            double tilt=ClampAngle(.77*el,.56)*strength*musicRelax;
             double gain=1-Math.Exp(-dt/.052);
             neckYaw+=(turn-neckYaw)*gain;
             neckPitch+=(tilt-neckPitch)*gain;
@@ -78,7 +82,8 @@ namespace CatCursorLite
             expression=Expression;
             float amount=Meow*Attention,ear=EarTurn*Attention;
             Array.Copy(J,displayed,J.Length);
-            if(amount>0) {
+            if(amount>0 && breed.Kind!=AnimalKind.Cat) AnimalCall(displayed,amount,voiceAge,ref expression);
+            else if(amount>0) {
                 float frame=amount*20;
                 int i=Math.Min(19,(int)frame);
                 for(int k=0;k<VoiceChannels;k++) {
@@ -120,9 +125,11 @@ namespace CatCursorLite
             float earGain=Meow>.05f?.07f:.11f;
             displayed[EarStart].Y+=earGain*Math.Max(0,ear);
             displayed[EarStart+1].Y+=earGain*Math.Max(0,-ear);
-            ApplyLivelinessPose(ref expression);
-            ExcitedPose();
-            if(breed.Kind!=AnimalKind.Cat) ApplyAnimalPose(displayed,false);
+            if(!bongoPoseActive) {
+                ApplyLivelinessPose(ref expression);
+                ExcitedPose();
+                if(breed.Kind!=AnimalKind.Cat) PoseAnimalTail(displayed);
+            }
             return displayed;
         }
     }

@@ -19,7 +19,7 @@ namespace CatCursorLite
         Point noticedAt;
         bool seatedWatch,watchContact;
         double outsideTime;
-        readonly Dictionary<string,int> clips=new Dictionary<string,int>();
+        readonly Dictionary<string,int> clips;
         readonly Random random;
         readonly string[] repertoire={"hunt","loaf","knead","wash","stretch","yawn","chase",
             "dream","rub","belly","talk","tilt","pounce"};
@@ -35,7 +35,7 @@ namespace CatCursorLite
         public bool Sleeping { get { return activity==Activity.Sleep; } }
         public bool SlowIdle { get { return (activity==Activity.Sleep || activity==Activity.Sit ||
             (activity==Activity.None && Resting)) && typingEnergy<.02 && buttonWiggle<.05 && linkMarkFx<.02 &&
-            petLevel<.02 && headShakeAge<0 && musicEnergy<.04 && winPerchStage==WindowPerchStage.None; } }
+            petLevel<.02 && petLingerTime<=0 && petAfterglow<.02 && headShakeAge<0 && musicEnergy<.04 && winPerchStage==WindowPerchStage.None && !HandoffActive; } }
         public Joint LifeFx;
         public bool AllowPlay,InputHeld;
         public bool ToyActive { get; private set; }
@@ -189,9 +189,17 @@ namespace CatCursorLite
         {
             if(elapsed>=seconds) return;
             float w=(float)Smooth(elapsed/seconds);
+            double turn=0;
+            if(breed.Kind!=AnimalKind.Cat) {
+                Joint a=transition[2]-transition[0], b=J[2]-J[0];
+                turn=AngleDelta(Math.Atan2(b.X,b.Z),Math.Atan2(a.X,a.Z));
+            }
             for(int i=0;i<J.Length;i++) {
                 if(i>=TailBase && i<=TailTip) continue;
-                J[i]=Joint.Mix(transition[i],J[i],w);
+                // Express both poses in the same heading before mixing opposite views.
+                if(i<EarStart && Math.Abs(turn)>.001)
+                    J[i]=Joint.Mix(Twist(transition[i],turn*w),Twist(J[i],turn*(w-1)),w);
+                else J[i]=Joint.Mix(transition[i],J[i],w);
             }
             BlendTailSegmentChain(J,transition,J,w);
             Open=priorOpen+(Open-priorOpen)*w;
@@ -210,6 +218,12 @@ namespace CatCursorLite
 
         void DailyPose(string name,double u,double scale)
         {
+            if(breed.Kind!=AnimalKind.Cat) {
+                X=originX; Y=originY; yaw=heading=0;
+                Pose(clock/4,phase,0,0,0);
+                AnimalDaily(name,Bound(u,0,1));
+                return;
+            }
             int id=clips[name];
             Joint root=Channel(id,43,u);
             X=originX+root.X*scale; Y=originY+root.Y*CameraSin*scale;
@@ -274,17 +288,17 @@ namespace CatCursorLite
             }
             // Active keyboard typing inside a hovered input box or active petting counts as live
             // interaction, keeping the cat engaged instead of wandering into idle actions.
-            if((activeControl==ControlKind.Input && typingEnergy>.05) || petActive) {
+            if((activeControl==ControlKind.Input && typingEnergy>.05) || petActive || petLingerTime>0 || petAfterglow>.05) {
                 quiet=0;
                 idleReset=true;
             }
             // The frame containing input is not time spent idle.
             if(!idleReset) quiet+=dt;
             idleReset=false;
-            // While system music/audio is actively playing, allow the cat to sit down (quiet >= 1.35)
-            // or perch on a window top edge (quiet >= 3.0), but suppress Daily/Sleep/Play idle clips
-            // until audio turns off so music vibing is never interrupted.
+            // While system music/audio is actively playing or a fullscreen video/game is active,
+            // suppress Daily/Sleep/Play idle antics so music vibing and fullscreen viewing stay undisturbed.
             if(MusicListening && quiet>3.2) quiet=3.2;
+            if(FullscreenQuiet && quiet>2.4) quiet=2.4;
             if(!Living) {
                 double sitDelay=(activeControl!=ControlKind.None && controlBlend>.35)?3.6:1.35;
                 if(quiet<sitDelay || !Resting || !tracking) return false;
@@ -347,7 +361,7 @@ namespace CatCursorLite
                     break;
                 case Activity.Sit:
                     string seat=rounds==1?"loading":"sit";
-                    DailyPose(seat,elapsed/lengths[clips[seat]]%1,scale);
+                    DailyPose(seat,elapsed/ActionSeconds(seat)%1,scale);
                     Attention=.68f;
                     BlendEntry(.38);
                     LookAt(p,dt,scale);
@@ -361,7 +375,7 @@ namespace CatCursorLite
                     }
                     break;
                 case Activity.Daily:
-                    double length=lengths[clips[daily]]/DailyTempo;
+                    double length=ActionSeconds(daily)/DailyTempo;
                     DailyPose(daily,elapsed/length,scale);
                     BlendEntry(.36);
                     if(elapsed>=length) FinishDaily(p,scale,bounds);
@@ -370,36 +384,36 @@ namespace CatCursorLite
                     if(WalkRoute(dt,scale)) Enter(Activity.Rub);
                     break;
                 case Activity.Rub:
-                    DailyPose(daily,elapsed/2.4,scale);
+                    DailyPose(daily,elapsed/ActionSeconds(daily),scale);
                     BlendEntry(.19);
-                    if(elapsed>=2.4) Route(Activity.RubOut,homeX,homeY,0,1.6);
+                    if(elapsed>=ActionSeconds(daily)) Route(Activity.RubOut,homeX,homeY,0,1.6);
                     break;
                 case Activity.RubOut:
                     if(WalkRoute(dt,scale)) FinishDaily(p,scale,bounds);
                     break;
                 case Activity.Lie:
-                    DailyPose("lieDown",elapsed/lengths[clips["lieDown"]],scale);
+                    DailyPose("lieDown",elapsed/ActionSeconds("lieDown"),scale);
                     BlendEntry(.47);
-                    if(elapsed>=lengths[clips["lieDown"]]) Enter(Activity.Sleep);
+                    if(elapsed>=ActionSeconds("lieDown")) Enter(Activity.Sleep);
                     break;
                 case Activity.Sleep:
-                    DailyPose(sleepClip,elapsed/lengths[clips[sleepClip]],scale);
+                    DailyPose(sleepClip,elapsed/ActionSeconds(sleepClip),scale);
                     if(musicActiveTime>=1.0) {
                         seatedWatch=true;
                         Enter(Activity.Startle);
-                    } else if(elapsed>=lengths[clips[sleepClip]]) Enter(Activity.Wake);
+                    } else if(elapsed>=ActionSeconds(sleepClip)) Enter(Activity.Wake);
                     break;
                 case Activity.Wake:
-                    DailyPose("wake",elapsed/lengths[clips["wake"]],scale);
-                    if(elapsed>=lengths[clips["wake"]]) {
+                    DailyPose("wake",elapsed/ActionSeconds("wake"),scale);
+                    if(elapsed>=ActionSeconds("wake")) {
                         daily=random.Next(2)==0?"purr360":"meow";
                         Enter(Activity.Greet);
                     }
                     break;
                 case Activity.Greet:
-                    DailyPose(daily,elapsed/lengths[clips[daily]],scale);
+                    DailyPose(daily,elapsed/ActionSeconds(daily),scale);
                     BlendEntry(.15);
-                    if(elapsed>=lengths[clips[daily]]) { rounds=0; Enter(Activity.Sit); }
+                    if(elapsed>=ActionSeconds(daily)) { rounds=0; Enter(Activity.Sit); }
                     break;
             }
             return true;
@@ -430,7 +444,7 @@ namespace CatCursorLite
             if(p.X<bounds.Left+90*scale) batDirection=-1;
             if(p.X>bounds.Right-90*scale) batDirection=1;
             batClip="bat"+batDirection+"_"+(p.Y<bounds.Top+65*scale?1:0);
-            Joint toe=Channel(clips[batClip],batDirection>0?44:43,1);
+            Joint toe=BatTarget();
             double x=p.X-toe.X*scale,y=p.Y-Project(toe)*scale;
             Route(Activity.Ready,x,y,batDirection*1.25,Bound(Length(x-X,y-Y)/(130*scale),.55,1.25));
         }
@@ -503,8 +517,9 @@ namespace CatCursorLite
                 case Activity.Bat:
                     yaw=heading=batDirection*1.25;
                     Pose(clock/4,phase,yaw,0,0);
-                    double t=elapsed/lengths[clips[batClip]];
-                    Apply(clips[batClip],t,0,1);
+                    double t=elapsed/ActionSeconds(batClip);
+                    if(breed.Kind==AnimalKind.Cat) Apply(clips[batClip],t,0,1);
+                    else AnimalBat(t);
                     BlendEntry(.12);
                     if(t>=1) LaunchBall(now,scale);
                     break;

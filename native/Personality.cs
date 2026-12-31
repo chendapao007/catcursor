@@ -262,7 +262,7 @@ namespace CatCursorLite
 
             string next = repertoire[pick];
             // Leave longer clips in the shuffle for a break between catches when play is enabled.
-            if (AllowPlay && !ToyActive && (next == "rub" || quiet + lengths[clips[next]] / DailyTempo + .1 > PlayDelay))
+            if (AllowPlay && !ToyActive && (next == "rub" || quiet + ActionSeconds(next) / DailyTempo + .1 > PlayDelay))
                 return null;
             repertoire[pick] = repertoire[choice];
             repertoire[choice++] = next;

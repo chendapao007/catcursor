@@ -85,7 +85,7 @@ namespace CatCursorLite
                 int k=8+5*n;
                 bool swinging=(n==0 || n==3)==(swingPair==0);
                 double angle=yaw+(n<2?front:back);
-                Joint neutral=Twist(keys[k+3],angle);
+                Joint neutral=Twist(breed.Kind==AnimalKind.Cat?keys[k+3]:AnimalStand(n),angle);
                 // A planted foot stays fixed in the ground plane while the
                 // root moves. Swing the opposite diagonal into the next stance.
                 Joint foot=planted[n]-travel;
@@ -106,7 +106,7 @@ namespace CatCursorLite
                 Joint leg=ankle-J[k],unit=leg.Unit;
                 Joint pole=Twist(new Joint(n%2==0?.25f:-.25f,0,n<2?-1:1),angle);
                 Joint normal=(pole-unit*(float)Dot(pole,unit)).Unit;
-                double bone=n<2?10.8:11.3;
+                double bone=(n<2?10.8:11.3)*breed.LegHeight;
                 float flex=(float)Math.Sqrt(Math.Max(1,bone*bone-.25*Dot(leg,leg)));
                 Joint knee=(J[k]+ankle)*.5f+normal*flex;
                 J[k+1]=Joint.Mix(J[k+1],knee,mix);

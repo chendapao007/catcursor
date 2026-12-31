@@ -56,16 +56,21 @@ namespace CatCursorLite
             public float Gain;
         }
 
+        public const int BongoSoundMute = 0, BongoSoundMech = 1, BongoSoundSlap = 2;
+
         readonly object gate = new object();
-        readonly Voice[] voices = new Voice[4];
+        readonly Voice[] voices = new Voice[6];
         readonly Random rng = new Random();
         float[][] meows;
         float[][] trills;
         float[][] chatters;
         float[][] swatClips;
+        float[][] bongoMechClips;
+        float[][] bongoSlapClips;
+        float[] bongoClickLClip, bongoClickRClip;
         float[] tugStartClip, tugEndClip, packClip, unpackClip, purrClip;
-        int lastSwatTick;
-        bool hasSwatTick;
+        int lastSwatTick, lastBongoKeyTick;
+        bool hasSwatTick, hasBongoKeyTick;
         bool enabled = true, disposed;
         float purrTargetLevel, purrEnv;
         int purrPos;
@@ -88,10 +93,33 @@ namespace CatCursorLite
             }
         }
 
+        BreedSpec activePet;
+        float[] callClip, responseClip, sleepClip;
+        public void SelectPet(BreedSpec pet)
+        {
+            if(activePet==pet) return;
+            lock(gate) {
+                activePet=pet;
+                callClip=responseClip=sleepClip=null;
+                purrPos=0;
+                purrEnv=purrTargetLevel=0;
+            }
+        }
+
+        bool PlayAnimalCall(bool brief)
+        {
+            if(activePet==null || activePet.Kind==AnimalKind.Cat) return false;
+            if(brief && responseClip==null) responseClip=BuildAnimalCall(activePet,true);
+            if(!brief && callClip==null) callClip=BuildAnimalCall(activePet,false);
+            EnqueueVoice(brief?responseClip:callClip,brief?.56f:.88f);
+            return true;
+        }
+
         public void PlayMeow(double pitchScale = 1.0)
         {
             lock (gate) {
                 if (disposed || !enabled) return;
+                if(PlayAnimalCall(false)) return;
                 EnsureClips();
                 int idx = Math.Max(0, Math.Min(meows.Length - 1,
                     (int)Math.Round((pitchScale - 0.84) / 0.36 * (meows.Length - 1)) + rng.Next(-1, 2)));
@@ -119,6 +147,7 @@ namespace CatCursorLite
         {
             lock (gate) {
                 if (disposed || !enabled) return;
+                if(PlayAnimalCall(true)) return;
                 EnsureClips();
                 EnqueueVoice(tugStartClip, 1.0f);
             }
@@ -155,6 +184,7 @@ namespace CatCursorLite
         {
             lock (gate) {
                 if (disposed || !enabled) return;
+                if(PlayAnimalCall(true)) return;
                 EnsureClips();
                 int idx = Math.Max(0, Math.Min(trills.Length - 1,
                     (int)Math.Round((pitchScale - 0.86) / 0.30 * (trills.Length - 1))));
@@ -166,10 +196,40 @@ namespace CatCursorLite
         {
             lock (gate) {
                 if (disposed || !enabled) return;
+                if(PlayAnimalCall(true)) return;
                 EnsureClips();
                 int idx = Math.Max(0, Math.Min(chatters.Length - 1,
                     (int)Math.Round((pitchScale - 0.86) / 0.30 * (chatters.Length - 1))));
                 EnqueueVoice(chatters[idx], 1.0f);
+            }
+        }
+
+        public void PlayBongoKey(int style)
+        {
+            if (style != BongoSoundMech && style != BongoSoundSlap) return;
+            lock (gate) {
+                if (disposed || !enabled) return;
+                int now = Environment.TickCount;
+                if (hasBongoKeyTick && unchecked(now - lastBongoKeyTick) < 18) return;
+                lastBongoKeyTick = now;
+                hasBongoKeyTick = true;
+                EnsureClips();
+                float[][] bank = style == BongoSoundMech ? bongoMechClips : bongoSlapClips;
+                float[] clip = bank[rng.Next(bank.Length)];
+                float gain = 0.86f + (float)(rng.NextDouble() * 0.22);
+                EnqueueVoice(clip, gain);
+            }
+        }
+
+        public void PlayBongoClick(int style, bool right)
+        {
+            if (style == BongoSoundMute) return;
+            lock (gate) {
+                if (disposed || !enabled) return;
+                EnsureClips();
+                float[] clip = right ? bongoClickRClip : bongoClickLClip;
+                float gain = 0.88f + (float)(rng.NextDouble() * 0.16);
+                EnqueueVoice(clip, gain);
             }
         }
 
@@ -185,6 +245,8 @@ namespace CatCursorLite
                 float next = enabled ? Math.Max(0f, Math.Min(1.25f, level)) : 0f;
                 if (Math.Abs(purrTargetLevel - next) < 0.015f) return;
                 purrTargetLevel = next;
+                if(next>.01f && sleepClip==null && activePet!=null && activePet.Kind!=AnimalKind.Cat)
+                    sleepClip=BuildAnimalBreath(activePet);
                 if (next > 0.01f) {
                     EnsureClips();
                     EnsureWorker();
@@ -228,6 +290,10 @@ namespace CatCursorLite
                 chatters[i] = BuildChatter(p);
             }
             swatClips = new float[][] { BuildSwat(17, 580), BuildSwat(23, 660), BuildSwat(31, 760) };
+            bongoMechClips = new float[][] { BuildBongoMech(11, 0.94), BuildBongoMech(29, 1.00), BuildBongoMech(47, 1.07) };
+            bongoSlapClips = new float[][] { BuildBongoSlap(13, 0.94), BuildBongoSlap(37, 1.00), BuildBongoSlap(53, 1.07) };
+            bongoClickLClip = BuildBongoClick(false);
+            bongoClickRClip = BuildBongoClick(true);
             tugStartClip = BuildTugStart();
             tugEndClip = BuildTugEnd();
             packClip = BuildPack();
@@ -246,15 +312,16 @@ namespace CatCursorLite
         void FillChunk(short[] dst)
         {
             lock (gate) {
+                float[] loop=sleepClip??purrClip;
                 float purrTarget = enabled ? purrTargetLevel : 0.0f;
                 float purrStep = 1.0f / (SampleRate * 0.35f);
                 for (int i = 0; i < dst.Length; i++) {
                     float sum = 0;
-                    if (purrClip != null && (purrEnv > 0.0005f || purrTarget > 0.005f)) {
+                    if (loop != null && (purrEnv > 0.0005f || purrTarget > 0.005f)) {
                         if (purrEnv < purrTarget) purrEnv = Math.Min(purrTarget, purrEnv + purrStep);
                         else if (purrEnv > purrTarget) purrEnv = Math.Max(purrTarget, purrEnv - purrStep);
-                        sum += purrClip[purrPos] * purrEnv;
-                        if (++purrPos >= purrClip.Length) purrPos = 0;
+                        sum += loop[purrPos] * purrEnv;
+                        if (++purrPos >= loop.Length) purrPos = 0;
                     }
                     for (int v = 0; v < voices.Length; v++) {
                         float[] s = voices[v].Samples;
@@ -286,7 +353,7 @@ namespace CatCursorLite
                 pins[i] = GCHandle.Alloc(buffers[i], GCHandleType.Pinned);
             }
             IntPtr hwo = IntPtr.Zero;
-            int idleChunks = 0;
+            int idleChunks = 0, stuckWaits = 0;
             try {
                 while (true) {
                     bool stop, active;
@@ -322,29 +389,58 @@ namespace CatCursorLite
                                 dwBufferLength = (uint)(ChunkSamples * 2)
                             };
                             IntPtr hdrPtr = new IntPtr(headersBase.ToInt64() + (long)i * hdrStride);
-                            waveOutPrepareHeader(hwo, hdrPtr, hdrSize);
+                            uint prepRes = waveOutPrepareHeader(hwo, hdrPtr, hdrSize);
                             FillChunk(buffers[i]);
-                            waveOutWrite(hwo, hdrPtr, hdrSize);
+                            uint writeRes = prepRes == 0 ? waveOutWrite(hwo, hdrPtr, hdrSize) : prepRes;
+                            if (writeRes != 0) {
+                                CloseDevice(ref hwo, headers, headersBase, hdrStride);
+                                lock (gate) {
+                                    purrEnv = 0;
+                                    for (int v = 0; v < voices.Length; v++) voices[v].Samples = null;
+                                }
+                                break;
+                            }
+                        }
+                        if (hwo == IntPtr.Zero) {
+                            wakeEvent.WaitOne(1000);
+                            continue;
                         }
                         idleChunks = 0;
                     }
 
                     doneEvent.WaitOne(80);
-                    bool anyBusy = false;
+                    bool anyBusy = false, anyDone = false, writeFailed = false;
                     lock (gate) { stop = disposed; active = HasWorkLocked(); }
                     if (stop) break;
                     for (int i = 0; i < ChunkCount; i++) {
                         if ((headers[i].dwFlags & WHDR_DONE) == 0) { anyBusy = true; continue; }
+                        anyDone = true;
                         if (active || idleChunks < 24) {
                             FillChunk(buffers[i]);
                             if (!active) idleChunks++;
                             else idleChunks = 0;
                             IntPtr hdrPtr = new IntPtr(headersBase.ToInt64() + (long)i * hdrStride);
-                            waveOutWrite(hwo, hdrPtr, hdrSize);
+                            if (waveOutWrite(hwo, hdrPtr, hdrSize) != 0) {
+                                writeFailed = true;
+                                break;
+                            }
                             anyBusy = true;
                         }
                     }
+                    if (anyDone) stuckWaits = 0;
+                    else if (anyBusy) stuckWaits++;
+                    if (writeFailed || stuckWaits >= 18) {
+                        stuckWaits = 0;
+                        CloseDevice(ref hwo, headers, headersBase, hdrStride);
+                        lock (gate) {
+                            purrEnv = 0;
+                            for (int v = 0; v < voices.Length; v++) voices[v].Samples = null;
+                        }
+                        wakeEvent.WaitOne(1000);
+                        continue;
+                    }
                     if (!active && !anyBusy) {
+                        stuckWaits = 0;
                         CloseDevice(ref hwo, headers, headersBase, hdrStride);
                     }
                 }
@@ -642,6 +738,54 @@ namespace CatCursorLite
             return outBuf;
         }
 
+        // Original non-musical effects, generated once per selected pet.
+        internal static float[] BuildAnimalCall(BreedSpec pet,bool brief)
+        {
+            bool dog=pet.Kind==AnimalKind.Dog, thump=pet.Kind==AnimalKind.Rabbit;
+            double pitch=pet.Key=="golden"?153:pet.Key=="pug"?302:pet.Key=="dachshund"?246:195;
+            double duration=brief?.17:dog?.34:thump?.38:.32;
+            var result=new float[(int)(SampleRate*duration)];
+            var noise=new Random(31);
+            var filter=new Biquad();
+            filter.SetLowpass(thump?480:dog?2400:3900,.75);
+            double phase=0;
+            for(int i=0;i<result.Length;i++) {
+                double t=i/(double)SampleRate;
+                bool second=!dog && !brief && t>=.17;
+                double local=second?t-.17:t;
+                double u=local/(dog||brief?duration:.16);
+                if(u>=1) continue;
+                double hiss=noise.NextDouble()*2-1;
+                double f=thump?85+108*Math.Exp(-local*55):dog?
+                    pitch*(.85+.65*Math.Sin(Math.PI*Math.Pow(u,.55))+.06*hiss):
+                    (second?1440:1790)*(1+.32*Math.Sin(5*u)+.035*Math.Sin(47*u));
+                phase+=2*Math.PI*f*(brief?1.12:1)/SampleRate;
+                double env=Math.Min(1,local/(thump?.002:.014))*Math.Pow(1-u,thump?3:1.4);
+                double v=thump?.68*Math.Sin(phase)+.38*hiss*Math.Exp(-local*45):
+                    dog?.38*Math.Tanh(2.1*Math.Sin(phase)+1.1*Math.Sin(phase*2)+.66*Math.Sin(phase*3))+
+                        .2*Math.Sin(phase*4)+.17*hiss:
+                    .29*Math.Sin(phase)+.06*Math.Sin(2*phase);
+                result[i]=(float)(filter.Process(v)*env*(second?.75:1));
+            }
+            return result;
+        }
+
+        internal static float[] BuildAnimalBreath(BreedSpec pet)
+        {
+            bool dog=pet.Kind==AnimalKind.Dog;
+            var result=new float[SampleRate*2];
+            var rng=new Random(83);
+            var lp=new Biquad();
+            lp.SetLowpass(dog?370:930,.75);
+            for(int i=0;i<result.Length;i++) {
+                double t=i/(double)SampleRate;
+                double breath=Math.Sin(Math.PI*t*(dog?1:pet.Kind==AnimalKind.Rabbit?2:3));
+                double airflow=lp.Process(rng.NextDouble()*2-1);
+                result[i]=(float)(breath*breath*(.155*airflow+(dog?.016*Math.Sin(2*Math.PI*94*t):0)));
+            }
+            return result;
+        }
+
         internal static float[] BuildPurr()
         {
             // Exact integer number of 23 Hz cycles over 2.0 seconds for a seamless loop.
@@ -665,6 +809,71 @@ namespace CatCursorLite
                 raw[n - fade + i] = raw[n - fade + i] * (1 - u) + raw[i] * u;
             }
             return raw;
+        }
+
+        internal static float[] BuildBongoMech(int seed, double pitchScale)
+        {
+            // Crisp mechanical switch "thock": 18ms bandpass transient + warm pitch-drop body (~0.052s).
+            int n = (int)(SampleRate * 0.052);
+            var outBuf = new float[n];
+            var r = new Random(seed);
+            var bp = new Biquad();
+            bp.SetBandpass(2400.0 * pitchScale, 1.8);
+            double phase = 0;
+            for (int i = 0; i < n; i++) {
+                double t = (double)i / SampleRate;
+                double clickEnv = t < 0.022 ? Math.Exp(-t / 0.0055) : 0.0;
+                double click = bp.Process((r.NextDouble() * 2 - 1) * clickEnv) * 0.48;
+                double freq = ExpRamp(240.0 * pitchScale, 90.0 * pitchScale, Math.Min(1.0, t / 0.042));
+                phase += freq / SampleRate;
+                phase -= Math.Floor(phase);
+                double tri = 2.0 * Math.Abs(2.0 * phase - 1.0) - 1.0;
+                double bodyEnv = (t < 0.002 ? t / 0.002 : 1.0) * Math.Exp(-t / 0.014);
+                double body = (tri * 0.65 + Math.Sin(2 * Math.PI * phase) * 0.35) * bodyEnv * 0.36;
+                double fade = i >= n - 40 ? (double)(n - 1 - i) / 40.0 : 1.0;
+                outBuf[i] = (float)Math.Max(-0.65, Math.Min(0.65, (click + body) * fade));
+            }
+            return outBuf;
+        }
+
+        internal static float[] BuildBongoSlap(int seed, double pitchScale)
+        {
+            // Soft hollow Bongo Cat table slap: warm damped sine drop + lowpass palm thud (~0.088s).
+            int n = (int)(SampleRate * 0.088);
+            var outBuf = new float[n];
+            var r = new Random(seed);
+            var lp = new Biquad();
+            lp.SetLowpass(950.0 * pitchScale, 0.85);
+            double phase = 0;
+            for (int i = 0; i < n; i++) {
+                double t = (double)i / SampleRate;
+                double freq = ExpRamp(340.0 * pitchScale, 135.0 * pitchScale, Math.Min(1.0, t / 0.075));
+                phase += freq / SampleRate;
+                double toneEnv = (t < 0.0025 ? t / 0.0025 : 1.0) * Math.Exp(-t / 0.024);
+                double tone = Math.Sin(2 * Math.PI * phase) * toneEnv * 0.42;
+                double palmEnv = t < 0.028 ? Math.Exp(-t / 0.0065) : 0.0;
+                double palm = lp.Process((r.NextDouble() * 2 - 1) * palmEnv) * 0.38;
+                double fade = i >= n - 60 ? (double)(n - 1 - i) / 60.0 : 1.0;
+                outBuf[i] = (float)Math.Max(-0.68, Math.Min(0.68, (tone + palm) * fade));
+            }
+            return outBuf;
+        }
+
+        internal static float[] BuildBongoClick(bool right)
+        {
+            // Crisp mouse micro-switch tick padded gently to >=1000 samples (~0.048s) for clean tail & verification.
+            int n = 1056;
+            var outBuf = new float[n];
+            var r = new Random(right ? 97 : 61);
+            var bp = new Biquad();
+            bp.SetBandpass(right ? 3150.0 : 3550.0, 3.0);
+            for (int i = 0; i < n; i++) {
+                double t = (double)i / SampleRate;
+                double env = t < 0.018 ? (t < 0.0008 ? t / 0.0008 : Math.Exp(-t / 0.0038)) : 0.0;
+                double tick = bp.Process((r.NextDouble() * 2 - 1) * env) * 0.56;
+                outBuf[i] = (float)Math.Max(-0.62, Math.Min(0.62, tick));
+            }
+            return outBuf;
         }
     }
 }

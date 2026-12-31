@@ -121,7 +121,29 @@ namespace CatCursorLite
         }
 
         readonly SKPaint fx=new SKPaint {IsAntialias=true,StrokeCap=SKStrokeCap.Round,StrokeJoin=SKStrokeJoin.Round};
+        static readonly float[] StageBaseXs={-76f,76f};
+        static readonly float[] StageAmps={24f,24f};
+        static readonly float[] StagePhs={0f,(float)Math.PI};
+        static readonly float[] StageCOffsets={0f,2f};
+        static readonly float[] StageSparkX={-54f,56f};
+        static readonly float[] StageSparkY={-10f,-16f};
+        static readonly float[] StageSparkS={5.2f,4.4f};
+        static readonly float[] Stop2={0f,1f};
+        static readonly float[] Stop3={0f,.54f,1f};
+        static readonly float[] Stop3Half={0f,.5f,1f};
+        static readonly float[] Stop4={0f,.30f,.80f,1f};
+        static readonly float[] Stop5={0f,.22f,.5f,.78f,1f};
+        readonly SKColor[] grad2=new SKColor[2];
+        readonly SKColor[] grad3=new SKColor[3];
+        readonly SKColor[] grad4=new SKColor[4];
+        readonly SKColor[] grad5=new SKColor[5];
+        readonly SKPoint[] rollPts=new SKPoint[13];
+        readonly float[] rollDepths=new float[13];
+        readonly float[] rollNormX=new float[13];
+        readonly float[] rollNormY=new float[13];
+        readonly float[] rollHalfW=new float[13];
         Mark[][] bubbles;
+        SKFont callFont;
         float originX,originY;
 
         // Only the body field can trigger avoidance. Shadows, impact lines
@@ -195,6 +217,16 @@ namespace CatCursorLite
 
         static float Clamp(float n,float lo,float hi) { return Math.Max(lo,Math.Min(hi,n)); }
 
+        float TopEarY()
+        {
+            return Math.Min(Y(new EarFrame(j,0).Tip),Y(new EarFrame(j,1).Tip))-(breed.Kind==AnimalKind.Rabbit?12f:0f);
+        }
+
+        static bool IsCatOnlyWord(string w)
+        {
+            return w=="PURR~" || w=="NYA!" || w=="MIAO~" || w=="MRRP?" || w=="MEOW!" || w=="MEEP!";
+        }
+
         void DrawBubble(SKCanvas g,Motion pose)
         {
             float amount=Math.Max(Math.Max(pose.Meow,pose.LifeFx.Z),pose.ExtraBubble);
@@ -207,7 +239,7 @@ namespace CatCursorLite
             float x=hx+24*side,y=hy-57.5f;
             // Leave room for the two dots below the bubble and the white
             // outline of the higher ear, including during a tilted meow.
-            float top=Math.Min(Y(new EarFrame(j,0).Tip),Y(new EarFrame(j,1).Tip));
+            float top=TopEarY();
             y=Math.Min(y,top-6-30*zoom);
             // At the top edge, move to the open side of the head.
             if(y<view.Top+18) {
@@ -227,7 +259,10 @@ namespace CatCursorLite
             g.Save();
             g.Translate(x,y);
             g.Scale(zoom);
+            bool animalCall=breed.Kind!=AnimalKind.Cat &&
+                (Math.Max(pose.Meow,pose.LifeFx.Z)>.05f || (pose.ExtraBubble>.05f && IsCatOnlyWord(pose.BubbleWord)));
             foreach(var mark in bubbles[pose.BubbleFrame]) {
+                if(animalCall && mark.Word!=null) continue;
                 if(mark.Word!=null && mark.Word!=pose.BubbleWord) continue;
                 fx.Style=mark.Width==0?SKPaintStyle.Fill:SKPaintStyle.Stroke;
                 fx.StrokeWidth=mark.Width;
@@ -240,21 +275,40 @@ namespace CatCursorLite
                     g.Restore();
                 }
             }
+            if(animalCall) {
+                if(callFont==null) {
+                    using(var type=SKTypeface.FromFamilyName("Segoe UI",SKFontStyle.Bold))
+                        callFont=new SKFont(type,13);
+                }
+                fx.Style=SKPaintStyle.Fill;
+                fx.Color=new SKColor(30,23,26,alpha);
+                g.DrawText(pose.CallWord,0,4,SKTextAlign.Center,callFont,fx);
+            }
             g.Restore();
         }
 
         void DrawIdleMarks(SKCanvas g,Motion pose)
         {
+            bool petDoze=pose.PetStage3>.15f;
+            bool petDeep=!petDoze && pose.LifeFx.Y<=.01f && pose.PetStage1>.15f;
             bool sleep=pose.LifeFx.Y>.01f;
-            float amount=sleep?pose.LifeFx.Y:Math.Max(pose.LifeFx.X,pose.HappyFx);
+            float amount=petDoze?Math.Max(pose.PetStage3,pose.HappyFx):(sleep?pose.LifeFx.Y:Math.Max(pose.LifeFx.X,pose.HappyFx));
             if(amount<=.01f) return;
             float sign=j[4].X>0?-1:1;
-            for(int i=0;i<3;i++) {
-                float t=(float)((pose.Time*.6+i/3.0)%1);
+            int count=petDoze?4:(petDeep?5:3);
+            for(int i=0;i<count;i++) {
+                bool isZ=petDoze?(i%2==0):sleep;
+                float t=(float)((pose.Time*(petDeep?.68:.6)+i/(double)count)%1);
                 byte alpha=(byte)(235*Clamp(amount,0,1)*Math.Sin(Math.PI*t));
-                float x=j[4].X+sign*(28+10*t),y=Y(j[4])-11-30*t,r=3+3*t;
+                float drift=petDeep?(float)(Math.Sin(t*Math.PI*2+i*1.7)*7.0):0f;
+                float x=j[4].X+sign*(26+(petDeep?16:10)*t)+drift,y=Y(j[4])-11-(petDeep?38:30)*t;
+                float r=(petDeep?(2.6f+(i%3)*.8f):3)+3*t;
+                if(isZ && breed.Kind!=AnimalKind.Cat) {
+                    x=j[4].X+sign*(5+9*t);
+                    y=Math.Min(Y(j[0]),Y(j[4]))-26-25*t;
+                }
                 path.Rewind();
-                if(sleep) {
+                if(isZ) {
                     path.MoveTo(x-r,y-r); path.LineTo(x+r,y-r);
                     path.LineTo(x-r,y+r); path.LineTo(x+r,y+r);
                 } else {
@@ -265,10 +319,21 @@ namespace CatCursorLite
                 }
                 fx.Style=SKPaintStyle.Stroke; fx.StrokeWidth=4;
                 fx.Color=new SKColor(255,255,253,alpha); g.DrawPath(path,fx);
-                fx.Style=sleep?SKPaintStyle.Stroke:SKPaintStyle.Fill; fx.StrokeWidth=1.8f;
-                fx.Color=sleep?new SKColor(55,53,56,alpha):new SKColor(234,103,112,alpha);
+                fx.Style=isZ?SKPaintStyle.Stroke:SKPaintStyle.Fill; fx.StrokeWidth=1.8f;
+                fx.Color=isZ?new SKColor(55,53,56,alpha):(petDoze?new SKColor(238,114,130,alpha):new SKColor(234,103,112,alpha));
                 g.DrawPath(path,fx);
             }
+        }
+
+        Joint BrakeDustAnchor(float dx,float dy,out bool sideways)
+        {
+            Joint bodyFwd=j[2]-j[0];
+            float bLen=(float)Math.Sqrt(bodyFwd.X*bodyFwd.X+bodyFwd.Z*bodyFwd.Z);
+            float align=bLen>1f?(dx*bodyFwd.X+dy*bodyFwd.Z)/bLen:1f;
+            sideways=Math.Abs(align)<.25f && breed.Kind!=AnimalKind.Cat;
+            if(sideways) return (j[11]+j[16]+j[21]+j[26])*.25f;
+            if(align<-.25f) return (j[21]+j[26])*.5f;
+            return (j[11]+j[16])*.5f;
         }
 
         bool BrakeDustInFront(Motion pose)
@@ -276,12 +341,13 @@ namespace CatCursorLite
             if(pose.BrakeFx<.02f) return true;
             double len=Math.Sqrt(pose.BrakeDirX*pose.BrakeDirX+pose.BrakeDirY*pose.BrakeDirY);
             if(len<.001) return true;
-            float dy=(float)(pose.BrakeDirY/len);
-            Joint mid=(j[11]+j[16])*.5f;
+            float dx=(float)(pose.BrakeDirX/len),dy=(float)(pose.BrakeDirY/len);
+            bool sideways;
+            Joint leadPaws=BrakeDustAnchor(dx,dy,out sideways);
             Joint torso=(j[0]+j[2])*.5f;
-            // Whenever the cat brakes upward/away from the camera (or front paws sit behind torso),
+            // Whenever the cat brakes upward/away from the camera (or anchor paws sit behind torso),
             // render ground dust strictly behind the cat silhouette so it never clips over the back.
-            return dy>-.12f && mid.Z>=torso.Z-4f;
+            return dy>-.12f && leadPaws.Z>=torso.Z-4f;
         }
 
         void DrawBrakeDust(SKCanvas g,Motion pose)
@@ -295,8 +361,10 @@ namespace CatCursorLite
             float up=Clamp((-dy-.12f)/.58f,0,1);
             byte alpha=(byte)(225*Clamp(power,0,1));
             path.Rewind();
-            Joint mid=(j[11]+j[16])*.5f;
-            float cx=mid.X+dx*11,cy=mid.Z*S+dy*5+2+up*5.5f;
+            bool sideways;
+            Joint leadPaws=BrakeDustAnchor(dx,dy,out sideways);
+            float push=sideways?15f:11f;
+            float cx=leadPaws.X+dx*push,cy=leadPaws.Z*S+dy*5+2+up*5.5f;
             float spread=5.8f+14.0f*up;
             for(int i=-1;i<=1;i++) {
                 if(i==0 && up>.45f) continue;
@@ -325,7 +393,7 @@ namespace CatCursorLite
             if(Math.Abs(side)<.25f) side=1;
             // Place '!' on the open side away from an active speech bubble so they never overlap.
             if(Math.Max(Math.Max(pose.Meow,pose.LifeFx.Z),pose.ExtraBubble)>.1f) side=-side;
-            float top=Math.Min(Y(new EarFrame(j,0).Tip),Y(new EarFrame(j,1).Tip));
+            float top=TopEarY();
             float x=j[4].X+19*side,y=Math.Min(Y(j[4])-38,top-10);
             var view=g.LocalClipBounds;
             x=Clamp(x,view.Left+16,view.Right-16);
@@ -360,7 +428,7 @@ namespace CatCursorLite
                 float side=Clamp(j[7].X*1.5f/.8f,-1,1);
                 if(Math.Abs(side)<.25f) side=1;
                 if(Math.Max(Math.Max(pose.Meow,pose.LifeFx.Z),pose.ExtraBubble)>.1f) side=-side;
-                float top=Math.Min(Y(new EarFrame(j,0).Tip),Y(new EarFrame(j,1).Tip));
+                float top=TopEarY();
                 float x=j[4].X+20*side, y=Math.Min(Y(j[4])-38,top-10);
                 var view=g.LocalClipBounds;
                 x=Clamp(x,view.Left+16,view.Right-16);
@@ -389,12 +457,13 @@ namespace CatCursorLite
             }
 
             // 2. Subtle pulsing '• • •' typing companion pill while the user types in an Input field
-            float tAmt=pose.ActiveControl==ControlKind.Input ? pose.TypingEnergy*pose.ControlBlend : 0;
+            float tAmt=(pose.ActiveControl==ControlKind.Input || pose.TypingAvoiding)
+                ? pose.TypingEnergy*Math.Max(pose.ControlBlend,pose.TypingAvoiding?1f:0f) : 0;
             bool bubbleBusy=Math.Max(Math.Max(pose.Meow,pose.LifeFx.Z),pose.ExtraBubble)>.1f;
             if(tAmt>.08f && !bubbleBusy) {
                 float side=Clamp(j[7].X*1.5f/.8f,-1,1);
                 if(Math.Abs(side)<.2f) side=1;
-                float top=Math.Min(Y(new EarFrame(j,0).Tip),Y(new EarFrame(j,1).Tip));
+                float top=TopEarY();
                 float x=j[4].X+21*side, y=Math.Min(Y(j[4])-38,top-11);
                 var view=g.LocalClipBounds;
                 x=Clamp(x,view.Left+22,view.Right-22);
@@ -424,46 +493,433 @@ namespace CatCursorLite
             DrawMusicNotes(g,pose);
         }
 
-        // Minimalist floating eighth-notes ('♪') beside the cat's head when vibing to system music.
+        // True 3D depth-sorted tapered speed ribbons orbiting the rolling plane.
+        // Matches RollFxTurnU directly (0->1 forward, 1->0 backward) with zero double-negation,
+        // proper yaw orientation across all view angles, front/back occlusion, and ear clearance.
+        void DrawRollArcs(SKCanvas g,Motion pose,bool inFront)
+        {
+            float amt=pose.RollFx;
+            if(amt<.08f || pose.Dizzy>.2f) return;
+            double u=pose.RollFxTurnU;
+            double theta;
+            if(breed.Kind==AnimalKind.Cat) {
+                double baseTheta=2.0*Math.PI*u;
+                double deltaPitch=-2.0*Math.PI*.048*Math.Sin(baseTheta)*pose.RollFxWeight;
+                theta=baseTheta+deltaPitch;
+            } else {
+                double su=u*u*(3.0-2.0*u);
+                theta=2.0*Math.PI*su;
+            }
+            float cyA=(float)Math.Cos(pose.RollFxAngle),syA=(float)Math.Sin(pose.RollFxAngle);
+            Joint fwd=new Joint(syA,0f,cyA);
+            Joint side=new Joint(cyA,0f,-syA);
+            Joint up=new Joint(0f,1f,0f);
+            Joint rollFwd=breed.Kind==AnimalKind.Cat?fwd:new Joint(-side.X,0f,-side.Z);
+            Joint rollAxis=breed.Kind==AnimalKind.Cat?side:fwd;
+
+            Joint center=(j[0]+j[2]+j[4])*(1f/3f);
+            float centerDepth=Z(center);
+            float edgeOn=Math.Abs(rollAxis.X);
+            float eo=edgeOn*edgeOn*(3f-2f*edgeOn);
+            float fade=Clamp((amt-.08f)/.42f,0,1);
+            byte haloA=(byte)(215*fade),coreA=(byte)(172*fade);
+            int dir=pose.RollFxDir>=0?1:-1;
+
+            const int N=12;
+            SKPoint[] pts=rollPts;
+            float[] depths=rollDepths;
+            float[] normX=rollNormX;
+            float[] normY=rollNormY;
+            float[] halfW=rollHalfW;
+
+            double phaseGap=Math.PI*(1.0-.48*eo);
+            for(int i=0;i<2;i++) {
+                float r=i==0?Lerp(39.0f,33.5f,eo):Lerp(44.5f,36.8f,eo);
+                float flank=(i==0?1f:-1f)*Lerp(4.0f,26.5f,eo);
+                double phiHead=theta+(i==0?0.22*dir:phaseGap+0.22*dir);
+                double arcSpan=i==0?Lerp(1.26f,1.48f,eo):Lerp(1.00f,1.24f,eo);
+                float depthSum=0f,weightSum=0f,projLen=0f;
+                for(int k=0;k<=N;k++) {
+                    float s=k/(float)N;
+                    double phi=phiHead-dir*arcSpan*s;
+                    float bow=(i==0?1f:-1f)*eo*4.5f*(float)Math.Abs(Math.Sin(phi+.384));
+                    float flankK=flank+bow;
+                    Joint p3=center+rollFwd*(float)(r*Math.Sin(phi))+up*(float)(r*Math.Cos(phi))+rollAxis*flankK;
+                    pts[k]=new SKPoint(p3.X,Y(p3));
+                    depths[k]=Z(p3);
+                    if(k>0) {
+                        float sx=pts[k].X-pts[k-1].X,sy=pts[k].Y-pts[k-1].Y;
+                        projLen+=(float)Math.Sqrt(sx*sx+sy*sy);
+                    }
+                    if(s<=.70f) {
+                        float dw=1f-s*.5f;
+                        depthSum+=depths[k]*dw;
+                        weightSum+=dw;
+                    }
+                }
+                float avgDepth=weightSum>0f?depthSum/weightSum:centerDepth;
+                bool ribbonFront=edgeOn<.32f || avgDepth>=centerDepth;
+                if(ribbonFront!=inFront) continue;
+
+                float chordX=pts[N].X-pts[0].X,chordY=pts[N].Y-pts[0].Y;
+                float chordLen=(float)Math.Sqrt(chordX*chordX+chordY*chordY);
+                float visSpan=Math.Min(projLen,chordLen);
+                float lenFade=Clamp((visSpan-12f)/14f,0f,1f);
+                if(lenFade<=.02f) continue;
+                byte rHaloA=(byte)(haloA*lenFade),rCoreA=(byte)(coreA*lenFade);
+
+                float maxW=(i==0?1.85f:1.45f)*(.72f+.28f*fade);
+                float lastNx=0f,lastNy=-1f;
+                for(int k=0;k<=N;k++) {
+                    float s=k/(float)N;
+                    int p0=Math.Max(0,k-1),p1=Math.Min(N,k+1);
+                    float tx=pts[p1].X-pts[p0].X,ty=pts[p1].Y-pts[p0].Y;
+                    float tLen=(float)Math.Sqrt(tx*tx+ty*ty);
+                    if(tLen>1e-4f) {
+                        lastNx=-ty/tLen;
+                        lastNy=tx/tLen;
+                    } else {
+                        float rx=pts[k].X-center.X,ry=pts[k].Y-Y(center);
+                        float rLen=(float)Math.Sqrt(rx*rx+ry*ry);
+                        if(rLen>1e-4f) { lastNx=rx/rLen; lastNy=ry/rLen; }
+                    }
+                    normX[k]=lastNx; normY[k]=lastNy;
+                    float headNose=s<.14f?(float)Math.Sqrt(Math.Sin((s/.14f)*(Math.PI*.5))):1f;
+                    float tailFade=(float)Math.Pow(1f-s,1.35);
+                    halfW[k]=maxW*headNose*tailFade;
+                }
+
+                path.Rewind();
+                path.MoveTo(pts[0].X+normX[0]*halfW[0],pts[0].Y+normY[0]*halfW[0]);
+                for(int k=1;k<N;k++) {
+                    float dxP=pts[k].X-pts[k-1].X,dyP=pts[k].Y-pts[k-1].Y;
+                    if(dxP*dxP+dyP*dyP<1e-6f) continue;
+                    path.LineTo(pts[k].X+normX[k]*halfW[k],pts[k].Y+normY[k]*halfW[k]);
+                }
+                path.LineTo(pts[N].X,pts[N].Y);
+                for(int k=N-1;k>=0;k--) {
+                    if(k<N-1) {
+                        float dxP=pts[k].X-pts[k+1].X,dyP=pts[k].Y-pts[k+1].Y;
+                        if(dxP*dxP+dyP*dyP<1e-6f) continue;
+                    }
+                    path.LineTo(pts[k].X-normX[k]*halfW[k],pts[k].Y-normY[k]*halfW[k]);
+                }
+                path.Close();
+
+                fx.Style=SKPaintStyle.StrokeAndFill;
+                fx.StrokeWidth=2.6f;
+                fx.Color=new SKColor(255,255,253,rHaloA);
+                g.DrawPath(path,fx);
+                fx.Style=SKPaintStyle.Fill;
+                fx.Color=new SKColor(68,64,76,rCoreA);
+                g.DrawPath(path,fx);
+            }
+        }
+
+        static SKColor MusicStageColor(BreedSpec b,float shift,float offset,byte alpha)
+        {
+            SKColor c0,c1,c2;
+            string key=b!=null?b.Key:"";
+            if(key=="black" || key=="tuxedo") {
+                c0=new SKColor(250,194,62); c1=new SKColor(255,222,126); c2=new SKColor(244,142,96);
+            } else if(key=="ragdoll" || key=="silver") {
+                c0=new SKColor(102,196,250); c1=new SKColor(178,144,248); c2=new SKColor(242,148,186);
+            } else if(key=="orange" || key=="calico" || key=="golden" || key=="hamster") {
+                c0=new SKColor(250,196,74); c1=new SKColor(246,126,144); c2=new SKColor(88,204,224);
+            } else {
+                c0=new SKColor(246,198,76); c1=new SKColor(244,128,152); c2=new SKColor(92,198,240);
+            }
+            float pos=(shift+offset)%3f;
+            if(pos<0f) pos+=3f;
+            int i0=(int)pos;
+            float t=pos-i0;
+            SKColor a=i0==0?c0:(i0==1?c1:c2);
+            SKColor d=i0==0?c1:(i0==1?c2:c0);
+            return new SKColor(
+                (byte)Math.Round(a.Red+(d.Red-a.Red)*t),
+                (byte)Math.Round(a.Green+(d.Green-a.Green)*t),
+                (byte)Math.Round(a.Blue+(d.Blue-a.Blue)*t),
+                alpha);
+        }
+
+        // Live stage lighting behind the pet during sustained idle music mode:
+        // - Floor mode: 3 sweeping spotlight cones + dust motes + 22° perspective light pool + double halo + beat ripples + 16-bar radial EQ.
+        // - Window-ledge mode: sweeping cones + flush neon top-border light strip + 14 upward-bouncing mini EQ bars.
+        // All geometry stays strictly inside the transparent sprite envelope (zero square edge clipping).
+        void DrawMusicStageBack(SKCanvas g,Motion pose)
+        {
+            if(pose.Pulling || pose.HandoffActive || pose.IconDragging || pose.Stunned) return;
+            float energy=pose.MusicEnergy;
+            float stage=pose.MusicStage*(1f-pose.Meow*.45f);
+            if(energy<.18f && stage<.01f) return;
+
+            bool onLedge=pose.WinPerchStage==WindowPerchStage.Perched;
+            float beat=pose.MusicHaloPulse;
+            float phase=pose.MusicPhase;
+            float shift=pose.MusicBeatCount*.28f+(float)(pose.Time*.22);
+            float haloA=Math.Max(Clamp((energy-.18f)/.42f,0,1)*.38f,stage);
+
+            g.Save();
+            try {
+                // 1. Subtle ground/ledge breathing aura (even in Tier 1 light groove!)
+                if(!onLedge) {
+                    float rx=66f+beat*12f+stage*4f;
+                    SKColor pc0=MusicStageColor(breed,shift,0f,(byte)(92*haloA+beat*56*stage));
+                    SKColor pc1=MusicStageColor(breed,shift,1f,(byte)(52*haloA+beat*28*stage));
+                    SKColor pc2=MusicStageColor(breed,shift,2f,0);
+                    g.Save();
+                    g.Translate(0f,1f);
+                    g.Scale(1f,S);
+                    grad3[0]=pc0; grad3[1]=pc1; grad3[2]=pc2;
+                    using(var rShader=SKShader.CreateRadialGradient(new SKPoint(0,0),rx*1.32f,
+                        grad3,Stop3,SKShaderTileMode.Clamp)) {
+                        fx.Style=SKPaintStyle.Fill;
+                        fx.Shader=rShader;
+                        g.DrawCircle(0f,0f,rx*1.32f,fx);
+                        fx.Shader=null;
+                    }
+                    g.Restore();
+                }
+
+                if(stage<=.02f) return;
+
+                // 2. Two balanced feathered spotlight cones (nested soft outer feather + crisp inner core)
+                float topY=-158f, botY=onLedge?2f:8f;
+                for(int i=0;i<2;i++) {
+                    float swing=(float)Math.Sin(phase*.5f+StagePhs[i])*StageAmps[i];
+                    float sx=StageBaseXs[i]*.54f+swing*.28f;
+                    float tx=swing*.66f;
+                    byte basePeak=(byte)(Clamp(.15f+beat*.13f,0,.34f)*stage*255f);
+                    // Nested feathered pass: outer wide soft cone (0.38x) + inner core cone (0.78x)
+                    for(int pass=0;pass<2;pass++) {
+                        float tw=(pass==0?30f:14f)+beat*(pass==0?10f:5f);
+                        float bw=(pass==0?88f:50f)+beat*(pass==0?26f:16f);
+                        byte peak=(byte)(basePeak*(pass==0?.38f:.78f));
+                        grad4[0]=MusicStageColor(breed,shift,StageCOffsets[i],0);
+                        grad4[1]=MusicStageColor(breed,shift,StageCOffsets[i],(byte)(peak*.72f));
+                        grad4[2]=MusicStageColor(breed,shift,StageCOffsets[i],peak);
+                        grad4[3]=grad4[0];
+                        path.Rewind();
+                        path.MoveTo(sx-tw*.5f,topY);
+                        path.LineTo(sx+tw*.5f,topY);
+                        path.LineTo(tx+bw*.5f,botY);
+                        path.LineTo(tx-bw*.5f,botY);
+                        path.Close();
+                        using(var lShader=SKShader.CreateLinearGradient(new SKPoint(sx,topY),new SKPoint(tx,botY),
+                            grad4,Stop4,SKShaderTileMode.Clamp)) {
+                            fx.Style=SKPaintStyle.Fill;
+                            fx.Shader=lShader;
+                            g.DrawPath(path,fx);
+                            fx.Shader=null;
+                        }
+                    }
+                }
+
+                // 3. Soft glowing dust motes (streamlined to 5 so pet remains the focal hero)
+                for(int i=0;i<5;i++) {
+                    float u=(float)((pose.Time*(.24+(i%3)*.06)+i*.20)%1.0);
+                    float env=(float)Math.Sin(Math.PI*u);
+                    float mx=(float)(Math.Sin(i*2.37+pose.Time*.55)*(38+(i%2)*26));
+                    float my=-14f-u*120f;
+                    float mr=1.4f+(i%2)*.55f+beat*.85f;
+                    byte ma=(byte)(env*(130+beat*75)*stage);
+                    if(ma<10) continue;
+                    fx.Style=SKPaintStyle.Fill;
+                    fx.Color=MusicStageColor(breed,shift,i*.6f,ma);
+                    g.DrawCircle(mx,my,mr,fx);
+                    fx.Style=SKPaintStyle.Stroke;
+                    fx.StrokeWidth=.9f;
+                    fx.Color=new SKColor(255,255,253,(byte)(ma*.72f));
+                    g.DrawCircle(mx,my,mr,fx);
+                }
+
+                if(onLedge) {
+                    // Window-ledge mode: slim neon top-border light bar + 14 REAL-SPECTRUM mini EQ bars
+                    float barW=172f+beat*24f;
+                    SKColor lc0=MusicStageColor(breed,shift,0f,(byte)(215*stage));
+                    SKColor lc1=MusicStageColor(breed,shift,1f,(byte)(240*stage));
+                    SKColor lc2=MusicStageColor(breed,shift,2f,(byte)(215*stage));
+                    SKColor lc0z=MusicStageColor(breed,shift,0f,0);
+                    SKColor lc2z=MusicStageColor(breed,shift,2f,0);
+                    grad2[0]=MusicStageColor(breed,shift,1f,(byte)(96*stage+beat*56*stage));
+                    grad2[1]=lc2z;
+                    using(var barAura=SKShader.CreateRadialGradient(new SKPoint(0,0),barW*.55f,
+                        grad2,Stop2,SKShaderTileMode.Clamp)) {
+                        g.Save();
+                        g.Scale(1f,.26f);
+                        fx.Style=SKPaintStyle.Fill;
+                        fx.Shader=barAura;
+                        g.DrawCircle(0f,0f,barW*.55f,fx);
+                        fx.Shader=null;
+                        g.Restore();
+                    }
+                    grad5[0]=lc0z; grad5[1]=lc0; grad5[2]=lc1; grad5[3]=lc2; grad5[4]=lc2z;
+                    using(var barGrad=SKShader.CreateLinearGradient(new SKPoint(-barW*.5f,0),new SKPoint(barW*.5f,0),
+                        grad5,Stop5,SKShaderTileMode.Clamp)) {
+                        fx.Style=SKPaintStyle.Stroke;
+                        fx.StrokeWidth=3.6f+beat*1.9f;
+                        fx.Shader=barGrad;
+                        g.DrawLine(-barW*.5f,0f,barW*.5f,0f,fx);
+                        fx.Shader=null;
+                    }
+                    fx.Style=SKPaintStyle.Stroke;
+                    fx.StrokeWidth=1.2f;
+                    fx.Color=new SKColor(255,255,253,(byte)(200*stage));
+                    g.DrawLine(-barW*.34f,0f,barW*.34f,0f,fx);
+
+                    const int bars=14;
+                    for(int i=0;i<bars;i++) {
+                        float u=(i/(float)(bars-1))*2f-1f;
+                        float bx=u*82f;
+                        float centerMask=Math.Abs(u)<.32f?.32f:1f;
+                        // Symmetric bass-in-center -> treble-outward real FFT band mapping
+                        int bandIdx=Math.Min(15,(int)Math.Round(Math.Abs(u)*14f));
+                        float bVal=pose.GetMusicBand(bandIdx);
+                        float bh=(3.5f+21f*bVal+4.5f*beat*(1f-Math.Abs(u)*.4f))*centerMask*stage;
+                        fx.StrokeWidth=2.6f;
+                        fx.Color=MusicStageColor(breed,shift,i*.3f,(byte)(205*stage*(.58f+.42f*bVal)));
+                        g.DrawLine(bx,-2f,bx,-2f-bh,fx);
+                    }
+                } else {
+                    // Floor mode: expanding beat shockwave ripples + double glowing halo + 16 REAL-SPECTRUM radial EQ bars
+                    for(int i=0;i<pose.MusicRippleCount;i++) {
+                        float age=pose.GetMusicRippleAge(i);
+                        if(age<0f) continue;
+                        float p=Clamp(age/.72f,0,1);
+                        float rrx=46f+p*62f, rry=rrx*S;
+                        byte ra=(byte)(Math.Pow(1f-p,1.8)*205*stage);
+                        if(ra<8) continue;
+                        fx.Style=SKPaintStyle.Stroke;
+                        fx.StrokeWidth=2.4f*(1f-p*.52f);
+                        fx.Color=MusicStageColor(breed,shift,pose.GetMusicRippleColor(i),ra);
+                        g.DrawOval(new SKRect(-rrx,-rry+1f,rrx,rry+1f),fx);
+                    }
+
+                    float rx=66f+beat*12f, ry=rx*S;
+                    // Outer soft halo
+                    fx.Style=SKPaintStyle.Stroke;
+                    fx.StrokeWidth=8.0f+beat*3.5f;
+                    fx.Color=MusicStageColor(breed,shift,1f,(byte)(72*stage+beat*54*stage));
+                    g.DrawOval(new SKRect(-rx,-ry+1f,rx,ry+1f),fx);
+
+                    // Vivid main ring
+                    grad3[0]=MusicStageColor(breed,shift,0f,(byte)(228*stage));
+                    grad3[1]=MusicStageColor(breed,shift,1f,(byte)(242*stage));
+                    grad3[2]=MusicStageColor(breed,shift,2f,(byte)(228*stage));
+                    using(var ringGrad=SKShader.CreateLinearGradient(new SKPoint(-rx,0),new SKPoint(rx,0),
+                        grad3,Stop3Half,SKShaderTileMode.Clamp)) {
+                        fx.StrokeWidth=2.8f+beat*1.2f;
+                        fx.Shader=ringGrad;
+                        g.DrawOval(new SKRect(-rx,-ry+1f,rx,ry+1f),fx);
+                        fx.Shader=null;
+                    }
+
+                    // Fine warm-white inner highlight for crisp readability on light websites
+                    fx.StrokeWidth=1.05f;
+                    fx.Color=new SKColor(255,255,253,(byte)(192*stage));
+                    g.DrawOval(new SKRect(-(rx-3.5f),-(ry-1.3f)+1f,rx-3.5f,ry-1.3f+1f),fx);
+
+                    // 16 radial mini-equalizer ticks driven directly by real 16-band FFT spectrum (zero off-beat fake sine!)
+                    const int ticks=16;
+                    for(int i=0;i<ticks;i++) {
+                        double ang=(i/(double)ticks)*Math.PI*2.0+pose.Time*.10;
+                        float ca=(float)Math.Cos(ang), sa=(float)Math.Sin(ang);
+                        int halfIdx=i<8?i:15-i;
+                        float bVal=pose.GetMusicBand(halfIdx*2);
+                        float len=(4.0f+16.5f*bVal+4.0f*beat)*stage;
+                        float x0=ca*(rx+3.5f), y0=sa*(ry+1.3f)+1f;
+                        float x1=ca*(rx+3.5f+len), y1=sa*(ry+1.3f+len*S)+1f;
+                        fx.StrokeWidth=2.6f;
+                        fx.Color=MusicStageColor(breed,shift,i*.25f,(byte)(204*stage*(.55f+.45f*bVal)));
+                        g.DrawLine(x0,y0,x1,y1,fx);
+                    }
+                }
+            } finally {
+                fx.Shader=null;
+                g.Restore();
+            }
+        }
+
+        // Minimalist floating notes ('♪' & double-beamed '♫') beside the pet's head when vibing to music.
+        // Expands from 2 notes (Tier 1) to 4 color-matched notes + 2 crisp beat glints (Tier 2 Live Stage).
         void DrawMusicNotes(SKCanvas g,Motion pose)
         {
             float energy=pose.MusicEnergy;
             if(energy<.28f || pose.Meow>.05f || pose.LifeFx.Z>.05f || pose.ExtraBubble>.05f || pose.AlertFx>.1f) return;
             float side=Clamp(j[7].X*1.5f/.8f,-1,1);
             if(Math.Abs(side)<.25f) side=1;
-            float top=Math.Min(Y(new EarFrame(j,0).Tip),Y(new EarFrame(j,1).Tip));
-            float baseX=j[4].X+20*side, baseY=Math.Min(Y(j[4])-34,top-6);
+            float top=TopEarY();
+            float baseX=j[4].X, baseY=Math.Min(Y(j[4])-34,top-6);
             var view=g.LocalClipBounds;
             float strength=Clamp((energy-.28f)/.45f,0,1);
-            float beatPop=pose.MusicBeatPulse*.16f;
-            for(int i=0;i<2;i++) {
-                float u=(pose.MusicNotePhase*.48f+i*.5f)%1f;
+            float stage=pose.MusicStage;
+            float shift=pose.MusicBeatCount*.28f+(float)(pose.Time*.22);
+            float beatPop=pose.MusicHaloPulse*(stage>.25f?.26f:.16f);
+            int count=stage>.25f?4:2;
+            for(int i=0;i<count;i++) {
+                float u=(pose.MusicNotePhase*.48f+i/(float)count)%1f;
                 float env=SmoothF(u/.18f)*(1f-SmoothF((u-.62f)/.38f));
-                byte alpha=(byte)(232*strength*env);
+                byte alpha=(byte)(238*strength*env);
                 if(alpha<14) continue;
-                float nx=Clamp(baseX+side*(i*7f)+(float)Math.Sin(u*Math.PI*2.2+i*1.9)*3.8f,view.Left+14,view.Right-14);
-                float ny=Clamp(baseY-u*18f-i*4f,view.Top+14,view.Bottom-14);
-                float sc=(.78f+.22f*env+beatPop)*(i==0?1f:.84f);
+                float ns=count==2?side:(i%2==0?1f:-1f);
+                float offX=count==2?(20f+i*7f):(24f+(i>1?11f:0f));
+                float nx=Clamp(baseX+ns*offX+(float)Math.Sin(u*Math.PI*2.2+i*1.9)*4.2f,view.Left+16,view.Right-16);
+                float ny=Clamp(baseY-u*(stage>.25f?26f:18f)-i*3.2f,view.Top+16,view.Bottom-16);
+                float sc=(.76f+.24f*env+beatPop)*(i%2==0?1f:.88f);
+                bool dbl=stage>.25f && (i%2==1);
+                SKColor nc=stage>.15f
+                    ? MusicStageColor(breed,shift,i*.8f,alpha)
+                    : (i==0?new SKColor(234,179,48,alpha):new SKColor(92,158,236,alpha));
                 g.Save();
                 g.Translate(nx,ny);
                 g.Scale(sc);
-                g.RotateDegrees(side*(6f+5f*(float)Math.Sin(u*Math.PI*2f)));
-                // Vector eighth-note ('♪'): stem + flag + tilted note head with crisp white sticker halo
+                g.RotateDegrees(ns*(6f+5f*(float)Math.Sin(u*Math.PI*2f)));
                 path.Rewind();
-                path.MoveTo(1.6f,2.6f);
-                path.LineTo(1.6f,-7.2f);
-                path.CubicTo(4.6f,-6.4f,6.4f,-3.8f,5.2f,-1.4f);
-                fx.Style=SKPaintStyle.Stroke;
-                fx.StrokeWidth=4.2f;
-                fx.Color=new SKColor(255,255,253,alpha);
-                g.DrawPath(path,fx);
-                g.DrawOval(new SKRect(-3.6f,0.4f,2.8f,5.0f),fx);
-                fx.StrokeWidth=1.85f;
-                fx.Color=i==0?new SKColor(234,179,48,alpha):new SKColor(92,158,236,alpha);
-                g.DrawPath(path,fx);
-                fx.Style=SKPaintStyle.Fill;
-                g.DrawOval(new SKRect(-3.2f,0.8f,2.4f,4.6f),fx);
+                if(!dbl) {
+                    path.MoveTo(1.6f,2.6f);
+                    path.LineTo(1.6f,-7.2f);
+                    path.CubicTo(4.6f,-6.4f,6.4f,-3.8f,5.2f,-1.4f);
+                    fx.Style=SKPaintStyle.Stroke; fx.StrokeWidth=4.2f; fx.Color=new SKColor(255,255,253,alpha);
+                    g.DrawPath(path,fx);
+                    g.DrawOval(new SKRect(-3.6f,0.4f,2.8f,5.0f),fx);
+                    fx.StrokeWidth=1.85f; fx.Color=nc;
+                    g.DrawPath(path,fx);
+                    fx.Style=SKPaintStyle.Fill;
+                    g.DrawOval(new SKRect(-3.2f,0.8f,2.4f,4.6f),fx);
+                } else {
+                    path.MoveTo(-3.6f,3.2f); path.LineTo(-3.6f,-7.2f);
+                    path.LineTo(5.2f,-9.0f); path.LineTo(5.2f,1.4f);
+                    fx.Style=SKPaintStyle.Stroke; fx.StrokeWidth=4.2f; fx.Color=new SKColor(255,255,253,alpha);
+                    g.DrawPath(path,fx);
+                    g.DrawOval(new SKRect(-7.4f,1.4f,-1.2f,5.8f),fx);
+                    g.DrawOval(new SKRect(1.4f,-0.4f,7.6f,4.0f),fx);
+                    fx.StrokeWidth=1.85f; fx.Color=nc;
+                    g.DrawPath(path,fx);
+                    fx.Style=SKPaintStyle.Fill;
+                    g.DrawOval(new SKRect(-7.0f,1.8f,-1.6f,5.4f),fx);
+                    g.DrawOval(new SKRect(1.8f,0.0f,7.2f,3.6f),fx);
+                }
                 g.Restore();
+            }
+
+            // 2 crisp front beat glints pulsing during Live Stage mode
+            if(stage>.25f && pose.MusicHaloPulse>.12f) {
+                byte sa=(byte)(Clamp(pose.MusicHaloPulse*1.15f,0,1)*stage*235f);
+                for(int i=0;i<2;i++) {
+                    float sr=StageSparkS[i]*(.55f+pose.MusicHaloPulse*.70f);
+                    float gx=StageSparkX[i], gy=StageSparkY[i];
+                    path.Rewind();
+                    path.MoveTo(gx,gy-sr);
+                    path.QuadTo(gx,gy,gx+sr,gy);
+                    path.QuadTo(gx,gy,gx,gy+sr);
+                    path.QuadTo(gx,gy,gx-sr,gy);
+                    path.QuadTo(gx,gy,gx,gy-sr);
+                    path.Close();
+                    fx.Style=SKPaintStyle.Stroke; fx.StrokeWidth=2.4f; fx.Color=new SKColor(255,255,253,sa);
+                    g.DrawPath(path,fx);
+                    fx.Style=SKPaintStyle.Fill; fx.Color=MusicStageColor(breed,shift,i,sa);
+                    g.DrawPath(path,fx);
+                }
             }
         }
 
@@ -1172,8 +1628,107 @@ namespace CatCursorLite
             g.Restore();
         }
 
+        void DrawHandoff(SKCanvas canvas,Motion pose,float x,float y,float size)
+        {
+            drawingHandoff=true;
+            try {
+                Motion peer=pose.HandoffPeer;
+                if(peer!=null && pose.HandoffOutAlpha>.01f) {
+                    float ox=x+pose.HandoffOutX*size, oy=y+pose.HandoffOutY*size;
+                    if(pose.HandoffOutAlpha<.99f) {
+                        using(var lp=new SKPaint { Color=new SKColor(255,255,255,(byte)Math.Round(Clamp(pose.HandoffOutAlpha,0,1)*255)) }) {
+                            canvas.SaveLayer(lp);
+                            Draw(canvas,peer,ox,oy,size);
+                            canvas.Restore();
+                        }
+                    } else {
+                        Draw(canvas,peer,ox,oy,size);
+                    }
+                }
+                if(pose.HandoffInAlpha>.01f) {
+                    float ix=x+pose.HandoffInX*size, iy=y+pose.HandoffInY*size;
+                    if(pose.HandoffInAlpha<.99f) {
+                        using(var lp=new SKPaint { Color=new SKColor(255,255,255,(byte)Math.Round(Clamp(pose.HandoffInAlpha,0,1)*255)) }) {
+                            canvas.SaveLayer(lp);
+                            Draw(canvas,pose,ix,iy,size);
+                            canvas.Restore();
+                        }
+                    } else {
+                        Draw(canvas,pose,ix,iy,size);
+                    }
+                }
+                if(pose.HandoffClapFx>.01f) DrawHandoffClapFx(canvas,pose,x,y,size);
+            } finally {
+                drawingHandoff=false;
+            }
+        }
+
+        void DrawHandoffClapFx(SKCanvas g,Motion pose,float x,float y,float size)
+        {
+            float amt=Clamp(pose.HandoffClapFx,0,1);
+            if(amt<=.01f) return;
+            float p=Clamp(pose.HandoffClapProgress,0,1);
+            float cx=x+pose.HandoffClapX*size, cy=y+pose.HandoffClapY*size;
+            byte alpha=(byte)(245*amt);
+            g.Save();
+            g.Translate(cx,cy);
+            g.Scale(size);
+
+            // Expanding soft pink impact ring
+            float ringR=8f+22f*p;
+            fx.Style=SKPaintStyle.Stroke;
+            fx.StrokeWidth=3.6f*(1f-.45f*p);
+            fx.Color=new SKColor(255,244,232,(byte)(alpha*.9f));
+            g.DrawCircle(0,0,ringR,fx);
+            fx.StrokeWidth=2.0f*(1f-.45f*p);
+            fx.Color=new SKColor(246,144,162,(byte)(alpha*.88f));
+            g.DrawCircle(0,0,ringR,fx);
+
+            // 8 warm golden-cream starburst rays
+            path.Rewind();
+            for(int i=0;i<8;i++) {
+                double a=i*Math.PI/4.0+.22;
+                float r0=5f+10f*p;
+                float r1=r0+(i%2==0?13f:8.5f)*(1f-.3f*p);
+                path.MoveTo((float)Math.Cos(a)*r0,(float)Math.Sin(a)*r0);
+                path.LineTo((float)Math.Cos(a)*r1,(float)Math.Sin(a)*r1);
+            }
+            fx.StrokeWidth=4.0f;
+            fx.Color=new SKColor(255,253,245,alpha);
+            g.DrawPath(path,fx);
+            fx.StrokeWidth=2.0f;
+            fx.Color=new SKColor(252,196,74,alpha);
+            g.DrawPath(path,fx);
+
+            // 4 popping tiny hearts / diamond sparkles
+            for(int i=0;i<4;i++) {
+                double a=-Math.PI*.82+i*(Math.PI*.64/3.0);
+                float dist=(10f+21f*p);
+                float px=(float)Math.Cos(a)*dist;
+                float py=(float)Math.Sin(a)*dist+4f*p*p;
+                float sr=3.8f*(1f-.25f*p);
+                path.Rewind();
+                if(i%2==0) {
+                    path.MoveTo(px,py+sr);
+                    path.CubicTo(px-1.8f*sr,py-.2f*sr,px-.6f*sr,py-1.5f*sr,px,py-.55f*sr);
+                    path.CubicTo(px+.6f*sr,py-1.5f*sr,px+1.8f*sr,py-.2f*sr,px,py+sr);
+                    path.Close();
+                    fx.Style=SKPaintStyle.Stroke; fx.StrokeWidth=2.6f; fx.Color=new SKColor(255,255,253,alpha); g.DrawPath(path,fx);
+                    fx.Style=SKPaintStyle.Fill; fx.Color=new SKColor(240,108,128,alpha); g.DrawPath(path,fx);
+                } else {
+                    path.MoveTo(px,py-sr); path.QuadTo(px,py,px+sr,py);
+                    path.QuadTo(px,py,px,py+sr); path.QuadTo(px,py,px-sr,py);
+                    path.QuadTo(px,py,px,py-sr); path.Close();
+                    fx.Style=SKPaintStyle.Stroke; fx.StrokeWidth=2.4f; fx.Color=new SKColor(255,255,253,alpha); g.DrawPath(path,fx);
+                    fx.Style=SKPaintStyle.Fill; fx.Color=new SKColor(255,204,76,alpha); g.DrawPath(path,fx);
+                }
+            }
+            g.Restore();
+        }
+
         void DisposeFeedback()
         {
+            if(callFont!=null) callFont.Dispose();
             fx.Dispose();
             if(bubbles!=null) foreach(var frame in bubbles) foreach(var mark in frame) mark.Path.Dispose();
         }

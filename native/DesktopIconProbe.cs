@@ -147,7 +147,7 @@ namespace CatCursorLite
             const uint GW_HWNDNEXT = 2;
             const int DWMWA_CLOAKED = 14;
             IntPtr w = GetTopWindow(IntPtr.Zero);
-            for (int step = 0; step < 128 && w != IntPtr.Zero; step++, w = GetWindow(w, GW_HWNDNEXT)) {
+            for (int step = 0; step < 2048 && w != IntPtr.Zero; step++, w = GetWindow(w, GW_HWNDNEXT)) {
                 if (w == desktopRoot) return true;
                 if (w == ownHwnd) continue;
                 if (!Native.IsWindowVisible(w) || Native.IsIconic(w)) continue;
@@ -208,6 +208,7 @@ namespace CatCursorLite
                 IntPtr remote = VirtualAllocEx(proc, IntPtr.Zero, (UIntPtr)1024, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
                 if (remote == IntPtr.Zero) { CloseHandle(proc); return false; }
 
+                bool anyTimedOut = false;
                 try {
                     long startTicks = Stopwatch.GetTimestamp();
                     double ticksPerMs = Stopwatch.Frequency / 1000.0;
@@ -227,6 +228,7 @@ namespace CatCursorLite
                         IntPtr res;
                         if (Native.SendMessageTimeout(lv, LVM_HITTEST, IntPtr.Zero, remote,
                             Native.SMTO_ABORTIFHUNG | Native.SMTO_BLOCK, MsgTimeoutMs, out res) == IntPtr.Zero) {
+                            anyTimedOut = true;
                             return false;
                         }
                         if (ReadProcessMemory(proc, remote, buf, (UIntPtr)16, out io)) {
@@ -256,7 +258,7 @@ namespace CatCursorLite
                                 if (ReadClientRect(lv, proc, remoteRect, rectBuf, selIdx, LVIR_BOUNDS, out selBounds, out timedOut)) {
                                     Rectangle inflated = Rectangle.Inflate(selBounds, 6, 6);
                                     if (inflated.Contains(client.X, client.Y)) hitItem = selIdx;
-                                }
+                                } else if (timedOut) anyTimedOut = true;
                             }
                         }
                     }
@@ -268,7 +270,7 @@ namespace CatCursorLite
                             if ((Stopwatch.GetTimestamp() - startTicks) / ticksPerMs >= FallbackBudgetMs) break;
                             Rectangle bounds;
                             if (!ReadClientRect(lv, proc, remoteRect, rectBuf, i, LVIR_BOUNDS, out bounds, out timedOut)) {
-                                if (timedOut) return false;
+                                if (timedOut) { anyTimedOut = true; return false; }
                                 continue;
                             }
                             if (bounds.Contains(client.X, client.Y)) { hitItem = i; break; }
@@ -278,7 +280,9 @@ namespace CatCursorLite
 
                     Rectangle iconClient, tileClient = Rectangle.Empty;
                     bool gotIcon = ReadClientRect(lv, proc, remoteRect, rectBuf, hitItem, LVIR_ICON, out iconClient, out timedOut);
+                    if (timedOut) anyTimedOut = true;
                     bool gotTile = !timedOut && ReadClientRect(lv, proc, remoteRect, rectBuf, hitItem, LVIR_BOUNDS, out tileClient, out timedOut);
+                    if (timedOut) anyTimedOut = true;
                     if (!gotIcon && !gotTile) {
                         iconClient = tileClient = new Rectangle(client.X - 32, client.Y - 32, 64, 64);
                     } else if (!gotIcon) {
@@ -313,6 +317,7 @@ namespace CatCursorLite
                         WriteInt32(itemBuf, 24, MaxTextChars);
                     }
                     string hitName = ReadItemText(lv, proc, remote, remoteText, itemBuf, textBuf, hitItem, out timedOut);
+                    if (timedOut) anyTimedOut = true;
                     info.IsRecycleBin = IsRecycleName(hitName);
                     if (info.IsRecycleBin) {
                         // Invalidate cache if the user grabs/moves the Recycle Bin itself.
@@ -337,11 +342,16 @@ namespace CatCursorLite
                                     break;
                                 }
                                 string text = ReadItemText(lv, proc, remote, remoteText, itemBuf, textBuf, i, out timedOut);
-                                if (timedOut) { complete = false; break; }
+                                if (timedOut) { anyTimedOut = true; complete = false; break; }
                                 if (!IsRecycleName(text)) continue;
                                 Rectangle rc;
-                                if (ReadClientRect(lv, proc, remoteRect, rectBuf, i, LVIR_ICON, out rc, out timedOut) ||
-                                    (!timedOut && ReadClientRect(lv, proc, remoteRect, rectBuf, i, LVIR_BOUNDS, out rc, out timedOut))) {
+                                bool gotRc = ReadClientRect(lv, proc, remoteRect, rectBuf, i, LVIR_ICON, out rc, out timedOut);
+                                if (timedOut) anyTimedOut = true;
+                                if (!gotRc && !timedOut) {
+                                    gotRc = ReadClientRect(lv, proc, remoteRect, rectBuf, i, LVIR_BOUNDS, out rc, out timedOut);
+                                    if (timedOut) anyTimedOut = true;
+                                }
+                                if (gotRc) {
                                     foundIdx = i;
                                     foundRect = ToScreenRect(lv, rc);
                                     info.HasRecycleBin = true;
@@ -360,7 +370,9 @@ namespace CatCursorLite
                     }
                     return true;
                 } finally {
-                    VirtualFreeEx(proc, remote, UIntPtr.Zero, MEM_RELEASE);
+                    // Never free remote memory if SendMessageTimeout timed out, because explorer.exe
+                    // may still process the queued message and dereference it (avoid 0xC0000005 UAF).
+                    if (!anyTimedOut) VirtualFreeEx(proc, remote, UIntPtr.Zero, MEM_RELEASE);
                     CloseHandle(proc);
                 }
             } catch {

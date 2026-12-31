@@ -8,65 +8,40 @@ namespace CatCursorLite
         double animalStep, animalRest;
         float animalMove;
 
-        // Place feet before contact solving. Retarget the torso on the display
-        // copy so that clips which override the resting pose also get its proportions.
-        void ApplyAnimalPose(Joint[] p,bool legs)
+        void PoseAnimalTail(Joint[] p)
         {
             Joint forward=p[2]-p[0];
             forward.Y=0;
-            forward=forward.Unit;
-            Joint side=new Joint(forward.Z,0,-forward.X);
-            Joint center=(p[2]+p[0])*.5f;
+            forward=forward.Length<.01f?new Joint(0,0,1):forward.Unit;
             bool rabbit=breed.Kind==AnimalKind.Rabbit, small=breed.Kind==AnimalKind.Hamster;
             double phaseAngle=animalStep*2*Math.PI;
-            float spring=(float)Math.Max(0,Math.Sin(phaseAngle));
-            float hop=rabbit ? animalMove*spring*(4+8*Run) : 0;
-            float scurry=small ? animalMove*(float)Math.Sin(phaseAngle*4) : 0;
-            for(int i=legs?8:0;i<=(legs?27:28);i++) {
-                if(!legs && i>=8 && i<28) continue;
-                if((i>=5 && i<=7) || (i>=8 && (i-8)%5==4)) continue;
-                Joint v=p[i];
-                float along=(float)Dot(v-center,forward);
-                v+=forward*(along*(breed.BodyLength-1));
-                v.Y+=(breed.LegHeight-1)*Math.Max(0,Math.Min(22,v.Y-5));
-                v.Y+=hop;
-                if(i<=4) v.Y+=scurry;
-                if(i>=8 && i<28) {
-                    int leg=(i-8)/5, part=(i-8)%5;
-                    if(small && part>=1) v.Y+=Math.Max(0,scurry*(leg==0||leg==3?2:-2));
-                    if(rabbit && leg>=2 && part==1) v+=forward*(6+5*spring*animalMove);
-                }
-                p[i]=v;
-            }
-            // Couple left/right feet during a bound, retaining their lateral spacing.
-            if(legs && rabbit && animalMove>0) {
-                for(int pair=9;pair<=19;pair+=10) for(int k=pair;k<pair+3;k++) {
-                    Joint delta=p[k+5]-p[k];
-                    Joint correction=(delta-side*(float)Dot(delta,side))*(.5f*animalMove);
-                    p[k]+=correction;
-                    p[k+5]=p[k+5]-correction;
-                }
-            }
-            if(legs) return;
-            float beat=(float)Math.Sin(phaseAngle);
-            for(int i=0;i<2;i++) {
-                p[EarStart+i].X+=animalMove*(rabbit?.45f+.26f*beat:.28f*beat);
-                p[EarStart+i].Y+=.08f*(float)Math.Sin(animalRest*4*Math.PI+i);
-            }
-            Joint up=new Joint(0,1,0);
+            // Follow the hindquarters through a roll. A low rump relaxes
+            // the tail toward the floor instead of keeping it upright.
+            Joint right=(p[18]-p[23]).Unit;
+            Joint up=Joint.Cross(forward,right).Unit;
+            if(up.Length<.9f) up=new Joint(0,1,0);
+            float rest=Math.Max(LifeFx.Y,(float)Smooth((breed.PelvisR+5-p[0].Y)/5));
+            Joint side=Joint.Cross(up,forward).Unit;
             // Anchor the root inside the rump even on a stretched spine.
-            Joint basePoint=p[28]=p[0]-forward*(breed.PelvisR*.77f)+up*(breed.PelvisR*.38f);
+            Joint basePoint=p[28]=p[0]-forward*(breed.PelvisR*(breed.Key=="pug"?.94f:.77f))+up*(breed.PelvisR*.38f);
             for(int i=1;i<=12;i++) {
                 float u=i/12f;
                 if(breed.Key=="pug") {
-                    double a=5.4*(u-.04)+.3;
-                    Joint curl=up*(float)Math.Sin(a)-forward*(float)Math.Cos(a);
+                    double a=5.4*(u-.04)+.05;
+                    Joint curl=side*(.22f*AnimalPulse(animalRest*5))+up*(float)Math.Sin(a)-forward*(float)Math.Cos(a);
                     p[28+i]=p[27+i]+curl.Unit*(breed.TailLength/12);
                 } else if(rabbit || small) {
                     p[28+i]=basePoint+(up-forward).Unit*(u*breed.TailLength);
                 } else {
-                    float wag=(float)Math.Sin(animalRest*12*Math.PI+phaseAngle*2-u);
+                    float wag=(float)Math.Sin(animalRest*12*Math.PI+.45*animalMove*Math.Sin(phaseAngle)-u);
+                    wag+=.8f*LifeFx.X*AnimalPulse(animalRest*12-u*.25);
+                    if(petLevel>.05) wag+=(float)(petLevel*(.32+.58*petStage1)*(1-.75*petStage3))*AnimalPulse(petDeepPhase*.5-u*.2);
+                    if(musicStage>.05) wag+=(float)(musicStage*(.45+.40*musicBeatPulse)*Math.Sin(musicPhase-u*.35));
                     Joint dir=side*(wag*(.45f+.42f*animalMove)*u)+up*(.15f+.48f*u)-forward;
+                    Joint relaxed=new Joint(forward.Z,-.35f,-forward.X)*((1.1f+.09f*wag)*u)-forward*(1-1.45f*u);
+                    float effRest=Math.Max(0,rest*(1f-.55f*(float)petStage1));
+                    dir=Joint.Mix(dir,relaxed,effRest);
+                    if(p[27+i].Y<breed.TailR0+1) dir.Y=Math.Max(0,dir.Y);
                     p[28+i]=p[27+i]+dir.Unit*(breed.TailLength/12);
                 }
             }
@@ -75,6 +50,19 @@ namespace CatCursorLite
 
     sealed partial class Renderer
     {
+        void AnimalMouth(SKCanvas g,float amount)
+        {
+            if(amount<.05f || breed.Kind==AnimalKind.Rabbit || Z(j[7])<.16f) return;
+            Joint p=j[4]-j[6]*11+j[7]*(breed.SkullZ+breed.Snout+2);
+            float size=breed.Kind==AnimalKind.Hamster?2.1f:4;
+            ink.Color=breed.Mouth;
+            g.Save();
+            g.Translate(p.X,Y(p));
+            g.RotateDegrees((float)(Math.Atan2(Y(j[5]),j[5].X)*180/Math.PI));
+            g.DrawOval(0,0,size*Z(j[7]),size*amount,ink);
+            g.Restore();
+        }
+
         void AnimalHead()
         {
             Joint x=j[5],y=j[6],z=j[7],head=j[4];
@@ -82,12 +70,12 @@ namespace CatCursorLite
             for(int e=0;e<2;e++) {
                 float sign=e==0?1:-1;
                 EarFrame frame=new EarFrame(j,e);
-                Joint root=head+x*(sign*breed.SkullX*(dog?.81f:.55f))+y*(dog?10:15);
+                Joint root=head+x*(sign*breed.SkullX*(dog?.81f:.55f))+y*(dog?8:15);
                 Joint axis=dog ? frame.Up*(-1)+frame.Right*(sign*.28f)+frame.Forward*.22f
                                : frame.Up+frame.Right*(sign*.18f);
                 Joint middle=root+axis*(breed.EarLength*.48f);
                 float width=dog?9:rabbit?6.6f:7;
-                float length=breed.EarLength*.6f+(rabbit?2:4);
+                float length=breed.EarLength*.6f+(dog||rabbit?2:4);
                 Ellipsoid(7,middle,frame.Right*width,axis*length,frame.Forward*(dog?10:5));
                 if(!dog) Ellipsoid(8,middle+frame.Forward*2,frame.Right*(width*.61f),
                                    axis*(length*.78f),frame.Forward*3.6f);
@@ -110,7 +98,7 @@ namespace CatCursorLite
                     int start=i++;
                     while(i<end && owner[i]==id) i++;
                     ink.Color=id==7 ? (breed.Kind==AnimalKind.Dog?breed.Accent:breed.Fur)
-                        : id==8 ? breed.Accent : id==9 ? breed.Stripe
+                        : id==8 ? breed.Accent : (id==9 || id==11) ? breed.Stripe
                         : breed.Kind==AnimalKind.Dog ? new SKColor(46,32,31) : breed.Accent;
                     canvas.DrawRect(start%W-Ox,row-Oy,i-start,1,ink);
                 }

@@ -37,6 +37,10 @@ namespace CatCursorLite
         int petReversals, petRubDir = 1;
         double petOnTime, petNearOffTime, petOffGrace, petIdleTime, petTotalTime;
         double petLevel, petRumpMix, petSwayPhase, petBubbleCooldown;
+        double petDeepPhase, petStage1, petStage2, petStage3;
+        double petLingerTime, petSavedTime, petStretchAge = -1, petStretch, petAfterglowAge = -1, petAfterglow;
+        int petMeltSide = 1, petBegPaw;
+        bool petStage2Trilled;
         double purrLevel;
         double trillCooldown, chatterCooldown, chatterAge = -1;
         double headShakeAge = -1;
@@ -90,6 +94,7 @@ namespace CatCursorLite
         static readonly string[] yarnPlayWords = { "PLAY?", "NYA!", "YAY!", "MEEP!" };
         static readonly string[] recycleWarnWords = { "HEY!", "MRRP?" };
         static readonly string[] petWords = { "PURR~", "MIAO~", "NYA!" };
+        static readonly string[] petBegWords = { "PURR~", "MIAO~", "NYA!" };
 
         public bool IconHolding { get { return iconHold; } }
         public bool IconDragging { get { return iconDrag; } }
@@ -99,10 +104,24 @@ namespace CatCursorLite
         public bool Petting { get { return petActive || petLevel > .15; } }
         public float PetLevel { get { return (float)petLevel; } }
         public float PetRumpMix { get { return (float)petRumpMix; } }
-        public float PurrIntensity { get { return (float)purrLevel; } }
+        public float PetStage1 { get { return (float)petStage1; } }
+        public float PetStage2 { get { return (float)petStage2; } }
+        public float PetStage3 { get { return (float)petStage3; } }
+        public float PetAfterglow { get { return (float)petAfterglow; } }
+        public int PetStage { get { return petStage3 > .35 ? 3 : petStage2 > .35 ? 2 : petStage1 > .35 ? 1 : 0; } }
+        public float PurrIntensity
+        {
+            get
+            {
+                double typingPurr = (typingCompanionDuration > 2.2 && typingEnergy > .10)
+                    ? .18 * typingEnergy * Math.Max(controlBlend, typingAvoiding ? 1.0 : 0.0)
+                    : 0.0;
+                return (float)Math.Max(Math.Max(purrLevel, winNapWeight * .30), typingPurr);
+            }
+        }
         public bool HeadShaking { get { return headShakeAge >= 0; } }
         public float AlertFx { get { return (float)alertFx; } }
-        public float HappyFx { get { return (float)Math.Max(happyFx, petLevel * .72); } }
+        public float HappyFx { get { return (float)Math.Max(happyFx, Math.Max(petLevel * (.72 + .28 * petStage1), petAfterglow * .45)); } }
         public float SweatFx { get { return (float)sweatFx; } }
         public float BrakeFx { get { return (float)brakeFx; } }
         public float ExtraBubble { get { return (float)Math.Max(iconBubble, playBubble); } }
@@ -130,7 +149,7 @@ namespace CatCursorLite
             iconCelebrate = 0;
             iconBubbleAge = -1; iconBubble = 0;
             playBubbleAge = -1; playBubble = 0; playBubbleCooldown = 0;
-            ClearPetState();
+            ClearAllPetEffects();
             petLevel = petRumpMix = petSwayPhase = petBubbleCooldown = 0;
             purrLevel = 0;
             trillCooldown = chatterCooldown = 0;
@@ -206,6 +225,28 @@ namespace CatCursorLite
             petPath = petStrokeX = petStrokeY = petLastDirX = petLastDirY = 0;
             petReversals = 0; petRubDir = 1;
             petOnTime = petNearOffTime = petOffGrace = petIdleTime = petTotalTime = 0;
+            petStage2Trilled = false;
+        }
+
+        void ClearAllPetEffects()
+        {
+            ClearPetState();
+            petDeepPhase = petStage1 = petStage2 = petStage3 = 0;
+            petLingerTime = petSavedTime = 0;
+            petStretchAge = -1; petStretch = 0;
+            petAfterglowAge = -1; petAfterglow = 0;
+            petMeltSide = 1; petBegPaw = 0;
+        }
+
+        void StartPetAfterglow(Point p)
+        {
+            petAfterglowAge = 0;
+            petBegPaw = p.X >= X ? 0 : 1;
+            if (petBubbleCooldown <= 0 && Meow <= 0 && LifeFx.Z <= 0 && iconBubble <= 0 && playBubble <= 0) {
+                IdleWord(petBegWords);
+                playBubbleAge = 0;
+                petBubbleCooldown = 3.2;
+            }
         }
 
         // Petting is strictly governed by personality temperament (CanPet):
@@ -218,30 +259,52 @@ namespace CatCursorLite
             bool blocked = !CanPet || InputHeld || Stunned || Pulling || edge != 0 || iconHold || iconDrag ||
                 iconTumble > 0 || rolling > 0 || dodging > 0 || striking || taps.Count > 0;
             if (blocked) {
-                ClearPetState();
+                ClearAllPetEffects();
                 return false;
             }
 
             double step = Length(dx, dy);
             double spd = step / Math.Max(.001, dt);
-            bool nearBody = onCat || Length((p.X - X) / scale, (p.Y - Y) / scale + 26) <= 72;
+            double bodyDist = Length((p.X - X) / scale, (p.Y - Y) / scale + 26);
+            bool nearBody = onCat || bodyDist <= 72;
 
             if (petActive) {
-                if (spd > 1400 && !onCat) {
+                bool fleeFast = spd > 1400 && !onCat;
+                bool timedOut = petOffGrace > .26 || petNearOffTime > .45 || petIdleTime > .70;
+                if (fleeFast || timedOut) {
+                    bool cleanStop = !(spd > 950 && !onCat);
+                    petSavedTime = petTotalTime;
+                    double s1Now = petStage1, s2Now = petStage2, s3Now = petStage3;
                     ClearPetState();
-                    return false;
+                    if (cleanStop && (s2Now > .35 || s3Now > .20)) {
+                        petLingerTime = s3Now > .25 ? 1.35 : .65;
+                    } else if (cleanStop && s1Now > .40) {
+                        StartPetAfterglow(p);
+                    }
+                    return petLingerTime > 0 || petAfterglowAge >= 0;
                 }
+                petLingerTime = 0;
+                petAfterglowAge = -1; petAfterglow = 0;
+                petStretchAge = -1; petStretch = 0;
+
                 petOffGrace = nearBody ? 0 : petOffGrace + dt;
                 petNearOffTime = onCat ? 0 : petNearOffTime + dt;
                 petIdleTime = step >= .25 ? 0 : petIdleTime + dt;
-                if (petOffGrace > .26 || petNearOffTime > .45 || petIdleTime > .70) {
-                    ClearPetState();
-                    return false;
-                }
 
                 petTotalTime += dt;
                 petSwayPhase += dt * (4.6 + Math.Min(3.4, spd / 90.0));
                 if (petSwayPhase > Math.PI * 200) petSwayPhase -= Math.PI * 200;
+
+                // Latch side-flop direction once before melting into Stage 2 so belly rolls toward viewer in profile.
+                if (petTotalTime >= 5.0 && petStage2 < .02) {
+                    petMeltSide = Math.Abs(Math.Sin(yaw)) >= .25
+                        ? (Math.Sin(yaw) > 0 ? -1 : 1)
+                        : (petRubDir != 0 ? petRubDir : 1);
+                }
+                if (petTotalTime >= 5.2 && !petStage2Trilled) {
+                    petStage2Trilled = true;
+                    TriggerTrill();
+                }
 
                 // Head/chin rub vs Back/rump ("elevator butt") zone detection.
                 // When facing straight toward the viewer, the head sits in front of the pelvis so
@@ -256,12 +319,57 @@ namespace CatCursorLite
                 // Petting genuinely builds affection & gently calms excitement!
                 NudgeMoodInteraction(.012 * dt, .22 * dt);
 
-                if (petTotalTime > 1.2 && petBubbleCooldown <= 0 && Meow <= 0 && LifeFx.Z <= 0 && iconBubble <= 0 && playBubble <= 0) {
+                if (petTotalTime > 1.2 && petStage3 <= .45 && petBubbleCooldown <= 0 &&
+                    Meow <= 0 && LifeFx.Z <= 0 && iconBubble <= 0 && playBubble <= 0) {
                     IdleWord(petWords);
                     playBubbleAge = 0;
                     petBubbleCooldown = PersonalityKey == "chatty" ? 3.4 : 4.8;
                 }
                 return true;
+            }
+
+            // Cozy post-pet linger (Stage 2/3): stay melted/dozing briefly before lazy stretch + afterglow.
+            if (petLingerTime > 0) {
+                if (bodyDist > 260 || (spd > 750 && !onCat)) {
+                    petLingerTime = 0;
+                    petStretchAge = 0;
+                    return false;
+                }
+                if (onCat && step >= .25 && spd <= 650) {
+                    petActive = true;
+                    petTotalTime = Math.Max(2.2, petSavedTime * .75);
+                    petLingerTime = 0;
+                    petOffGrace = petNearOffTime = petIdleTime = 0;
+                    petStage2Trilled = petTotalTime >= 5.2;
+                    ClearArc();
+                    TriggerTrill();
+                    return true;
+                }
+                petLingerTime = Math.Max(0, petLingerTime - dt);
+                if (petLingerTime <= 0) {
+                    petStretchAge = 0;
+                    if (bodyDist <= 260) StartPetAfterglow(p);
+                }
+                return true;
+            }
+
+            // Stop-petting afterglow ("讨摸"): gentle paw wave + seamless resume if hand returns.
+            if (petAfterglowAge >= 0) {
+                if (bodyDist > 280 || (spd > 800 && !onCat)) {
+                    petAfterglowAge = -1; petAfterglow = 0;
+                    return false;
+                }
+                if (onCat && step >= .25 && spd <= 650) {
+                    petActive = true;
+                    petTotalTime = Math.Max(2.2, petSavedTime * .75);
+                    petAfterglowAge = -1; petAfterglow = 0;
+                    petOffGrace = petNearOffTime = petIdleTime = 0;
+                    petStage2Trilled = petTotalTime >= 5.2;
+                    ClearArc();
+                    TriggerTrill();
+                    return true;
+                }
+                return bodyDist <= 260;
             }
 
             // Not yet in full petting bliss: for a CanPet cat, hold peacefully in place whenever
@@ -416,6 +524,12 @@ namespace CatCursorLite
         void SampleCarry(int sector, double effort, double fastMix, double u, Joint[] dest,
             out Joint anchor, out float open, out Joint expr)
         {
+            if(breed.Kind!=AnimalKind.Cat) {
+                anchor=AnimalHold(sector,effort,u,dest,true,fastMix);
+                open=1;
+                expr=new Joint(0,(float)effort*.22f,0);
+                return;
+            }
             int id0 = clips["carry_" + sector + "_0"];
             int id1 = clips["carry_" + sector + "_1"];
             int fastDir = (sector == 0 || sector == 1 || sector == 7) ? 1 : -1;
@@ -601,7 +715,7 @@ namespace CatCursorLite
             carryEffort += (targetEffort - carryEffort) * (1 - Math.Exp(-dt / (targetEffort > carryEffort ? .07 : .16)));
             double targetFast = Smooth((iconSpeed - 720) / 260);
             carryFast += (targetFast - carryFast) * (1 - Math.Exp(-dt / (targetFast > carryFast ? .08 : .18)));
-            carryBeat += dt / (.68 - .32 * carryEffort);
+            carryBeat += dt / MotionTempo / (.68 - .32 * carryEffort);
             carryEntry = Math.Min(1, carryEntry + dt / (.14 - .06 * carryFast));
             carryTurnLeft = Math.Max(0, carryTurnLeft - dt);
 
@@ -850,12 +964,39 @@ namespace CatCursorLite
                 headShakeAge += dt;
                 if (headShakeAge >= HeadShakeDuration) headShakeAge = -1;
             }
-            double targetPetLevel = petActive ? 1.0 : 0.0;
-            petLevel += (targetPetLevel - petLevel) * (1 - Math.Exp(-dt / (petActive ? .12 : .24)));
-            if (petLevel < .004 && !petActive) petLevel = 0;
+            double targetPetLevel = (petActive || petLingerTime > 0) ? 1.0 : 0.0;
+            petLevel += (targetPetLevel - petLevel) * (1 - Math.Exp(-dt / (targetPetLevel > petLevel ? .12 : .24)));
+            if (petLevel < .004 && targetPetLevel == 0) petLevel = 0;
+
+            double targetS1 = petActive ? Smooth((petTotalTime - 2.2) / .65) : (petLingerTime > 0 ? petStage1 : 0);
+            double targetS2 = petActive ? Smooth((petTotalTime - 5.2) / .85) : (petLingerTime > 0 ? petStage2 : 0);
+            double targetS3 = petActive ? Smooth((petTotalTime - 8.5) / 1.00) : (petLingerTime > 0 ? petStage3 : 0);
+            double stageOutTau = (petAfterglowAge >= 0 || petStretchAge >= 0) ? .15 : .30;
+            petStage1 += (targetS1 - petStage1) * (1 - Math.Exp(-dt / (targetS1 > petStage1 ? .22 : stageOutTau)));
+            petStage2 += (targetS2 - petStage2) * (1 - Math.Exp(-dt / (targetS2 > petStage2 ? .22 : stageOutTau)));
+            petStage3 += (targetS3 - petStage3) * (1 - Math.Exp(-dt / (targetS3 > petStage3 ? .22 : stageOutTau)));
+            if (petStage1 < .004 && targetS1 == 0) petStage1 = 0;
+            if (petStage2 < .004 && targetS2 == 0) petStage2 = 0;
+            if (petStage3 < .004 && targetS3 == 0) petStage3 = 0;
+
+            double deepFreq = (breed.Kind == AnimalKind.Dog ? 9.5 : breed.Kind == AnimalKind.Hamster ? 5.2 : 4.2) * (1.0 - .65 * petStage3);
+            if (petStage1 > .01 || petStage2 > .01) petDeepPhase += dt * deepFreq;
+            if (petDeepPhase > Math.PI * 200) petDeepPhase -= Math.PI * 200;
+
+            if (petAfterglowAge >= 0) {
+                petAfterglowAge += dt;
+                if (petAfterglowAge >= 1.45) { petAfterglowAge = -1; petAfterglow = 0; }
+                else petAfterglow = Smooth(petAfterglowAge / .16) * (1 - Smooth((petAfterglowAge - 1.05) / .40));
+            }
+            if (petStretchAge >= 0) {
+                petStretchAge += dt;
+                if (petStretchAge >= .58) { petStretchAge = -1; petStretch = 0; }
+                else petStretch = Smooth(petStretchAge / .16) * (1 - Smooth((petStretchAge - .32) / .26));
+            }
+
             double targetPurr = Sleeping ? .58 : 0;
             if (petLevel > .04) {
-                double swell = .48 + .52 * petLevel * (.75 + .25 * Smooth(petTotalTime / 1.4));
+                double swell = Math.Min(1.0, .48 + .38 * petLevel * (.75 + .25 * Smooth(petTotalTime / 1.4)) + .16 * petStage2 + .12 * petStage3);
                 targetPurr = Math.Max(targetPurr, swell);
             }
             purrLevel += (targetPurr - purrLevel) * (1 - Math.Exp(-dt / (targetPurr > purrLevel ? .18 : .32)));
@@ -895,7 +1036,7 @@ namespace CatCursorLite
             if (Math.Abs(p.X - X) > 8 * scale) tiltSign = p.X >= X ? 1 : -1;
 
             // 3. Natural randomized blink, slow affectionate blink, and emotional eye widening
-            bool clipOwnsEyes = Stunned || Pulling || iconTumble > 0 || (iconDrag && (carryEffort > .2 || carryFast > .1 || recycleWarn > .1)) ||
+            bool clipOwnsEyes = (breed.Kind!=AnimalKind.Cat && rolling>0) || Stunned || Pulling || iconTumble > 0 || (iconDrag && (carryEffort > .2 || carryFast > .1 || recycleWarn > .1)) ||
                 activity == Activity.Sleep || activity == Activity.Lie || activity == Activity.Wake ||
                 activity == Activity.Startle || activity == Activity.Daily || activity == Activity.Rub ||
                 activity == Activity.Greet;
@@ -953,8 +1094,15 @@ namespace CatCursorLite
                 eyeWiden += (targetWiden - eyeWiden) * (1 - Math.Exp(-dt / .06));
                 double drowsyDroop = (awakeCalm && Meow <= 0 && MoodSleepiness > .62)
                     ? .38 * Smooth((MoodSleepiness - .62) / .38) : 0;
-                double petSquint = petLevel > .02 ? .52 * Smooth(petLevel) : 0;
-                liveOpen = Math.Max(.18, 1 + eyeWiden - Math.Max(drowsyDroop, petSquint)) * blinkFactor;
+                double petSquint = petLevel > .02 ? (.52 * Smooth(petLevel) + .42 * Smooth(petStage3)) : 0;
+                double napDroop = (winPerchStage == WindowPerchStage.Perched && winNapWeight > .02)
+                    ? .74 * Smooth(winNapWeight) : 0;
+                double fsDroop = (fullscreenQuiet && Resting) ? .26 : 0;
+                double musicDroop = (awakeCalm && musicStage > .15) ? .34 * Smooth(musicStage) : 0;
+                double rollSquint = (rolling > 0 && rollVisWeight > .02f)
+                    ? .76 * Smooth(Math.Max(0, Math.Sin(Math.PI * (rotation - Math.Floor(rotation)))) / .48) * rollVisWeight : 0;
+                double droop = Math.Max(Math.Max(Math.Max(drowsyDroop, petSquint), Math.Max(napDroop, Math.Max(fsDroop, musicDroop))), rollSquint);
+                liveOpen = Math.Max(.14, 1 + eyeWiden - droop) * blinkFactor;
             }
 
             // 4. Curious head tilt (roll)
@@ -972,6 +1120,8 @@ namespace CatCursorLite
                     targetRoll = (Math.Abs(GazeX) > .08 ? Math.Sign(GazeX) : tiltSign) * .16 * curiousScale * Smooth(elapsed / .22);
                 else if (activity == Activity.Ready)
                     targetRoll = batDirection * .11 * curiousScale;
+                else if (petAfterglow > .05)
+                    targetRoll = tiltSign * .22 * Smooth(petAfterglow) * breed.TiltScale;
                 else if (Resting && curiousAfterStop > 0 && Math.Abs(GazeX) > .15)
                     targetRoll = Math.Sign(GazeX) * .12 * curiousScale * Smooth(curiousAfterStop / .45);
             }

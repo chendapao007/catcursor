@@ -11,8 +11,12 @@ namespace CatCursorLite
         int looseLeg;
         readonly Joint[] previousGrip=new Joint[EarStart+2];
 
-        static double GripYaw(int direction)
+        double GripYaw(int direction)
         {
+            if(breed.Kind!=AnimalKind.Cat) {
+                double a=direction*Math.PI/4;
+                return Math.Atan2(-Math.Cos(a),-Math.Sin(a)/CameraSin);
+            }
             return direction==0?-Math.PI/2:direction==4?Math.PI/2:0;
         }
 
@@ -64,15 +68,17 @@ namespace CatCursorLite
             float turn=(float)Smooth((u-.055)/.90);
             double arc=Math.Sin(Math.PI*u);
             double oldYaw=gripYaw;
-            gripYaw=turnFrom+(GripYaw(sector)-turnFrom)*turn;
+            bool animal=breed.Kind!=AnimalKind.Cat;
+            double targetYaw=GripYaw(sector);
+            gripYaw=turnFrom+(animal?AngleDelta(targetYaw,turnFrom):targetYaw-turnFrom)*turn;
             if(turnLeft>0 && Math.Abs(turnFrom-GripYaw(sector))<.1)
                 gripYaw+=(looseLeg==8?1:-1)*.48*arc*arc;
 
-            gripAnchor=(TugSample(43)+TugSample(44))*.5f;
+            gripAnchor=animal?BuildAnimalGrip():(TugSample(43)+TugSample(44))*.5f;
             if(turnLeft>0) gripAnchor=TurnGrip(turnAnchor,gripAnchor,turn);
             double entry=w<1?AngleDelta(gripYaw,yaw):0;
             for(int k=0;k<J.Length;k++) {
-                Joint v=TugSample(k);
+                Joint v=animal?animalGrip[k]:TugSample(k);
                 if(turnLeft>0) v=k<EarStart?TurnGrip(outgoing[k],v,turn):Joint.Mix(outgoing[k],v,turn);
                 previousGrip[k]=v;
                 if(w<1 && k<EarStart) {
@@ -98,10 +104,13 @@ namespace CatCursorLite
             BendTail(J,pause*(.42+.16*breath),0,dt,gripYaw-oldYaw);
             // Turn the muzzle toward the viewer enough for the effort
             // expression to remain visible even in the side grips.
-            for(int k=5;k<=7;k++) J[k]=Twist(J[k],-gripYaw*w*(.22+.15*effort));
+            // Repeated pivots can wind gripYaw through several revolutions.
+            // Use a periodic head offset so a full turn leaves no neck twist.
+            double headTurn=animal?Math.Sin(gripYaw)*Math.PI*.5:gripYaw;
+            for(int k=5;k<=7;k++) J[k]=Twist(J[k],-headTurn*w*(.22+.15*effort));
             Joint face=new Joint(.46f+.49f*(float)effort,.32f+.29f*(float)effort+.09f*pause*breath,0);
             Expression=Joint.Mix(Expression,turnLeft>0?Joint.Mix(outgoingExpression,face,turn):face,w);
-            Open*=1-w;
+            Open*=1-w*(animal?.55f:1);
             Attention*=1-w;
             Run*=1-w;
             double targetX=Bound(p.X-gripAnchor.X*scale,bounds.Left+40*scale,bounds.Right-40*scale);
@@ -203,7 +212,8 @@ namespace CatCursorLite
         {
             SoundTugEndEvents++;
             yaw=heading=gripYaw;
-            Impulse(-gripAnchor.X,-Project(gripAnchor)-26,(3+14*tension)*Smooth(grip),true);
+            float spring=breed.Kind==AnimalKind.Hamster?.68f:breed.Kind==AnimalKind.Rabbit?1.18f:breed.LegHeight;
+            Impulse(-gripAnchor.X,-Project(gripAnchor)-26,(3+14*tension)*Smooth(grip)*spring,true);
         }
 
         void UpdateMomentum(double mx,double my,double dt)
@@ -246,13 +256,15 @@ namespace CatCursorLite
         void BracePose()
         {
             float w=(float)brace;
+            if(recoil && breed.Kind!=AnimalKind.Cat)
+                for(int i=0;i<2;i++) J[EarStart+i].X-=w*(breed.Kind==AnimalKind.Rabbit?.62f:.32f);
             Joint shift=new Joint((float)impulseX,0,(float)(impulseY/CameraSin)).Unit;
             Joint dip=shift*(w*(recoil?2:3))-new Joint(0,5*w,0);
             for(int k=1;k<=4;k++) J[k]+=dip*(k==1?.45f:1);
             for(int n=0;n<4;n++) {
                 int k=8+n*5;
                 if(n<2) J[k]+=dip;
-                Joint plant=Twist(keys[k+3],yaw)+shift*(n<2?7:3);
+                Joint plant=Twist(breed.Kind==AnimalKind.Cat?keys[k+3]:AnimalStand(n),yaw)+shift*(n<2?7:3);
                 Joint delta=(plant-J[k+3])*w;
                 J[k+1]+=(delta+(n<2?dip:new Joint()))*.5f;
                 J[k+2]+=delta;
