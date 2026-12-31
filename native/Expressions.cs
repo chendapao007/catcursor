@@ -178,6 +178,33 @@ namespace CatCursorLite
             return true;
         }
 
+        bool FacePointUnclipped(FacePatch patch,float x,float y,bool connect)
+        {
+            Joint q=Surface(patch.center+patch.right*x+patch.up*y);
+            Joint p=j[4]+HeadVector(q);
+            float py=Y(p);
+            if(Z(HeadVector(Normal(q)))<-.15f) return false;
+            if(connect) path.LineTo(p.X,py); else path.MoveTo(p.X,py);
+            return true;
+        }
+
+        void DrawEyeOval(SKCanvas g,FacePatch patch,float cx,float cy,float rx,float ry,SKColor color)
+        {
+            path.Rewind();
+            bool prev=false;
+            int pts=0;
+            for(int i=0;i<=16;i++) {
+                double a=i*Math.PI/8;
+                prev=FacePointUnclipped(patch,cx+(float)Math.Cos(a)*rx,cy+(float)Math.Sin(a)*ry,prev);
+                if(prev) pts++;
+            }
+            if(pts<4) return;
+            path.Close();
+            fx.Style=SKPaintStyle.Fill;
+            fx.Color=color;
+            g.DrawPath(path,fx);
+        }
+
         void DrawEyeDot(SKCanvas g,FacePatch patch,float cx,float cy,float rx,float ry,SKColor color)
         {
             path.Rewind();
@@ -198,23 +225,24 @@ namespace CatCursorLite
         void Eye(SKCanvas g,int sign,Motion pose,Joint expression)
         {
             float happy=expression.X,dizzy=pose.Dizzy;
-            float gaze=pose.Attention*(1-happy)*(1-pose.Meow)*Motion.EyeTravel;
-            FacePatch patch=Patch(sign*.485+pose.GazeX*gaze,.12+pose.GazeY*gaze);
+            float baseGaze=pose.Attention*(1-happy)*(1-pose.Meow)*Motion.EyeTravel;
+            // Socket tracks modestly while pupil shifts independently inside socket for real living eye contact!
+            FacePatch patch=Patch(sign*.485+pose.GazeX*baseGaze*.65f,.115+pose.GazeY*baseGaze*.65f);
             if(patch.facing<.08f) return;
             float thickness=dizzy>.5f?.92f:1+.12f*happy;
-            eye.StrokeWidth=Math.Max(.95f/scale,1.5f*thickness*(.45f+.55f*Math.Min(1,patch.facing*1.15f)));
-            byte alpha=(byte)(255*Clamp((patch.facing-.08f)/.18f,0,1));
+            float alphaF=Clamp((patch.facing-.08f)/.18f,0,1);
+            byte alpha=(byte)(255*alphaF);
             float open=Clamp(pose.LiveOpen,0,1.25f),lid=Math.Min(1,open);
             float closedMix=Clamp(Math.Max(happy*1.2f,(.24f-lid)/.24f),0,1);
-            float rimLidMix=breed.HasPupil?Clamp(.38f+.62f*closedMix,0,1):closedMix;
-            SKColor ringBase=dizzy>.5f?(breed.LightFace?breed.Lid:breed.Eye):MixColor(breed.Eye,breed.Lid,rimLidMix);
-            eye.Color=new SKColor(ringBase.Red,ringBase.Green,ringBase.Blue,alpha);
             float top=lid>.12f?Lerp(.3f,1,(lid-.12f)/.88f):Lerp(-.5f,.3f,lid/.12f);
             float bottom=Lerp(-.5f,-1,Math.Min(1,lid/.3f));
             if(open>1) { top=open; bottom=-open; }
             top=Lerp(top,.62f,happy); bottom=Lerp(bottom,.62f,happy);
             float offset=Lerp(1.2f*(1-lid),-2,happy);
-            float radius=5.6f*(1-.25f*Math.Min(1,2*dizzy));
+            float radius=(breed.Kind==AnimalKind.Hamster?6.05f:6.35f)*(1-.25f*Math.Min(1,2*dizzy));
+            float yScale=closedMix<.5f?1.05f:1f;
+
+            // Build outer contour (dizzy spiral / closed smiling arc / open vertical-oval eye).
             path.Rewind();
             bool previous=false;
             int count=dizzy>.5f?44:32;
@@ -231,50 +259,135 @@ namespace CatCursorLite
                 } else {
                     float sin=(float)Math.Sin(a);
                     x=(float)Math.Cos(a)*radius*(1+.04f*Math.Max(happy,1-lid));
-                    y=offset+radius*Math.Abs(sin)*(sin>0?top:bottom);
+                    y=offset+radius*yScale*Math.Abs(sin)*(sin>0?top:bottom);
                 }
-                previous=FacePoint(patch,x,y,previous);
+                previous=(dizzy<=.5f && closedMix<.82f)?FacePointUnclipped(patch,x,y,previous):FacePoint(patch,x,y,previous);
                 if(previous) visiblePts++;
             }
+
             if(dizzy<=.5f && closedMix<.82f && visiblePts>5) {
-                // Save closed iris contour so pupil and catchlights stay clipped cleanly inside the eyelids.
                 path.Close();
-                byte fillAlpha=(byte)(alpha*(1-closedMix*.92f));
+                float fillF=1-closedMix*.90f;
+                byte fillAlpha=(byte)(alpha*fillF);
+                float dil=Clamp(pose.PupilDilation,.08f,1f);
+
+                // Species-authentic rich glassy iris & pupil palette (kills flat/staring white dog/hamster/rabbit eyes).
+                SKColor irisBase,irisTop,irisGlow,pupilCol;
+                float pw,ph;
+                if(breed.Kind==AnimalKind.Dog) {
+                    irisBase=new SKColor(0x3A,0x24,0x1B);
+                    irisTop=new SKColor(0x1C,0x10,0x0C);
+                    irisGlow=new SKColor(0xD6,0x91,0x4D);
+                    pupilCol=new SKColor(0x12,0x0B,0x09);
+                    pw=radius*Lerp(.56f,.72f,dil);
+                    ph=radius*Lerp(.62f,.76f,dil);
+                } else if(breed.Kind==AnimalKind.Hamster) {
+                    irisBase=new SKColor(0x22,0x17,0x16);
+                    irisTop=new SKColor(0x0F,0x09,0x09);
+                    irisGlow=new SKColor(0x88,0x5F,0x4E);
+                    pupilCol=new SKColor(0x0B,0x07,0x08);
+                    pw=radius*Lerp(.62f,.74f,dil);
+                    ph=radius*Lerp(.64f,.76f,dil);
+                } else if(breed.Kind==AnimalKind.Rabbit) {
+                    irisBase=new SKColor(0x2A,0x29,0x3D);
+                    irisTop=new SKColor(0x14,0x13,0x22);
+                    irisGlow=new SKColor(0x9E,0xAE,0xDC);
+                    pupilCol=new SKColor(0x10,0x0F,0x1B);
+                    pw=radius*Lerp(.58f,.72f,dil);
+                    ph=radius*Lerp(.62f,.75f,dil);
+                } else {
+                    irisBase=breed.Eye;
+                    pupilCol=breed.HasPupil?breed.Pupil:new SKColor(12,10,16);
+                    irisTop=MixColor(irisBase,pupilCol,.44f);
+                    irisGlow=MixColor(irisBase,new SKColor(255,252,238),breed.Key=="black"?.52f:.46f);
+                    // Preserve dynamic feline slit <-> boba hunter dilation!
+                    pw=radius*Lerp(.24f,.72f,dil);
+                    ph=radius*Lerp(.72f,.82f,dil);
+                }
+
+                // 1. Base iris fill.
                 fx.Style=SKPaintStyle.Fill;
-                fx.Color=new SKColor(breed.Eye.Red,breed.Eye.Green,breed.Eye.Blue,fillAlpha);
+                fx.Color=new SKColor(irisBase.Red,irisBase.Green,irisBase.Blue,fillAlpha);
                 g.DrawPath(path,fx);
 
                 g.Save();
                 g.ClipPath(path,SKClipOperation.Intersect,true);
-                float dil=Clamp(pose.PupilDilation,.08f,1f);
-                // Dynamic feline pupil: narrow vertical slit when calm/drowsy -> wide round "boba" eye when hunting!
-                float pw=radius*Lerp(.26f,.77f,dil);
-                float ph=radius*Lerp(.74f,.85f,dil);
-                SKColor pupilCol=breed.HasPupil?breed.Pupil:new SKColor(12,10,16);
-                DrawEyeDot(g,patch,0,offset,pw,ph,new SKColor(pupilCol.Red,pupilCol.Green,pupilCol.Blue,fillAlpha));
 
-                // Subtle 3D-projected specular catchlights add unmistakable living depth to the gaze.
-                if(closedMix<.48f && open>.35f) {
-                    float spec=Clamp((.48f-closedMix)/.30f,0,1)*Clamp((open-.35f)/.25f,0,1);
-                    byte s1=(byte)(238*spec*alpha/255f);
-                    byte s2=(byte)(135*spec*alpha/255f);
-                    float upperY=offset+radius*Math.Max(.22f,top*.34f);
-                    DrawEyeDot(g,patch,-1.65f,upperY,1.18f,1.12f,new SKColor(255,255,255,s1));
-                    DrawEyeDot(g,patch,1.55f,offset-radius*Math.Max(.18f,Math.Abs(bottom)*.28f),.58f,.55f,new SKColor(255,255,255,s2));
+                // 2. Upper-eyelid cast shadow (instant depth!).
+                byte topA=(byte)(Math.Min(255,(int)(172*fillF*alphaF)));
+                DrawEyeOval(g,patch,0,offset+radius*.58f,radius*1.18f,radius*.70f,
+                    new SKColor(irisTop.Red,irisTop.Green,irisTop.Blue,topA));
+
+                // 3. Luminous backlit lower refractive crescent (the watery "glass marble" core!).
+                byte glowA=(byte)(Math.Min(255,(int)((breed.Kind==AnimalKind.Hamster?182:212)*fillF*alphaF)));
+                DrawEyeOval(g,patch,0,offset-radius*.40f,radius*.78f,radius*.49f,
+                    new SKColor(irisGlow.Red,irisGlow.Green,irisGlow.Blue,glowA));
+
+                // 4. Independent gaze-tracking pupil inside eye socket.
+                float pShiftX=Clamp(pose.GazeX,-1f,1f)*radius*.20f;
+                float pShiftY=Clamp(pose.GazeY,-1f,1f)*radius*.14f;
+                DrawEyeOval(g,patch,pShiftX,offset+pShiftY,pw,ph,
+                    new SKColor(pupilCol.Red,pupilCol.Green,pupilCol.Blue,fillAlpha));
+
+                // 5. Crisp twin catchlights locked to top-left light source + excitement micro-glint.
+                // Stays brightly lit during mild smiles; smoothly fades only on real squint/blink.
+                if(happy<.60f && open>.46f) {
+                    float spec=Clamp((.60f-happy)/.22f,0,1)*Clamp((open-.46f)/.20f,0,1)*alphaF;
+                    byte s1=(byte)(248*spec);
+                    byte s2=(byte)(198*spec);
+                    // Primary bright top-left highlight (still crisp at 1:1 desktop scale!).
+                    DrawEyeOval(g,patch,-radius*.29f,offset+radius*.30f,1.92f,1.76f,new SKColor(255,255,255,s1));
+                    // Secondary opposing lower-right caustic bounce.
+                    DrawEyeOval(g,patch,radius*.31f,offset-radius*.30f,1.02f,.94f,new SKColor(255,255,255,s2));
+                    // Soft warm glint when excited/hunting/petting/high-APM typing.
+                    if(dil>.70f) {
+                        float gAmt=Clamp((dil-.70f)/.18f,0,1)*spec;
+                        DrawEyeOval(g,patch,radius*.25f,offset+radius*.24f,.72f,.72f,
+                            new SKColor(255,252,224,(byte)(218*gAmt)));
+                    }
                 }
                 g.Restore();
 
-                // Re-stroke the outer eyelid contour cleanly on top.
+                // 6. Upper-bold / lower-soft expressive contour (replaces rigid goggles circle).
+                SKColor softLimb=breed.Key=="black"
+                    ? new SKColor(breed.Eye.Red,breed.Eye.Green,breed.Eye.Blue,(byte)(alpha*.88f))
+                    : new SKColor(irisTop.Red,irisTop.Green,irisTop.Blue,(byte)(alpha*.72f));
+                eye.Color=softLimb;
+                eye.StrokeWidth=Math.Max(.65f/scale,.75f*(.55f+.45f*Math.Min(1,patch.facing*1.15f)));
                 path.Rewind();
                 previous=false;
                 for(int i=0;i<=count;i++) {
                     double a=(float)i/count*Math.PI*2;
                     float sin=(float)Math.Sin(a);
                     float x=(float)Math.Cos(a)*radius*(1+.04f*Math.Max(happy,1-lid));
-                    float y=offset+radius*Math.Abs(sin)*(sin>0?top:bottom);
-                    previous=FacePoint(patch,x,y,previous);
+                    float y=offset+radius*yScale*Math.Abs(sin)*(sin>0?top:bottom);
+                    previous=FacePointUnclipped(patch,x,y,previous);
                 }
+                g.DrawPath(path,eye);
+
+                // Bold expressive upper eyelid lash arc (angles 12..168 deg).
+                SKColor lashCol=breed.Key=="black"
+                    ? new SKColor(breed.Eye.Red,breed.Eye.Green,breed.Eye.Blue,alpha)
+                    : new SKColor(breed.Lid.Red,breed.Lid.Green,breed.Lid.Blue,alpha);
+                eye.Color=lashCol;
+                eye.StrokeWidth=Math.Max(1.05f/scale,1.65f*thickness*(.55f+.45f*Math.Min(1,patch.facing*1.15f)));
+                path.Rewind();
+                previous=false;
+                for(int i=0;i<=18;i++) {
+                    double a=(12.0+i*(156.0/18.0))*Math.PI/180.0;
+                    float sin=(float)Math.Sin(a);
+                    float x=(float)Math.Cos(a)*radius*(1+.04f*Math.Max(happy,1-lid));
+                    float y=offset+radius*yScale*sin*top;
+                    previous=FacePointUnclipped(patch,x,y,previous);
+                }
+                g.DrawPath(path,eye);
+                return;
             }
+
+            // Dizzy spirals / smiling ^ ^ arcs / sleeping closed eyelids.
+            SKColor ringBase=dizzy>.5f?(breed.LightFace?breed.Lid:breed.Eye):MixColor(breed.Eye,breed.Lid,breed.HasPupil?Clamp(.38f+.62f*closedMix,0,1):closedMix);
+            eye.Color=new SKColor(ringBase.Red,ringBase.Green,ringBase.Blue,alpha);
+            eye.StrokeWidth=Math.Max(.95f/scale,1.5f*thickness*(.45f+.55f*Math.Min(1,patch.facing*1.15f)));
             g.DrawPath(path,eye);
         }
 

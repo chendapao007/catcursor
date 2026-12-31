@@ -300,7 +300,7 @@ namespace CatCursorLite
             if(MusicListening && quiet>3.2) quiet=3.2;
             if(FullscreenQuiet && quiet>2.4) quiet=2.4;
             if(!Living) {
-                double sitDelay=(activeControl!=ControlKind.None && controlBlend>.35)?3.6:1.35;
+                double sitDelay=(activeControl!=ControlKind.None && controlBlend>.35 && !MusicListening)?3.6:1.35;
                 if(quiet<sitDelay || !Resting || !tracking) return false;
                 Enter(Activity.Turn);
             }
@@ -394,7 +394,8 @@ namespace CatCursorLite
                 case Activity.Lie:
                     DailyPose("lieDown",elapsed/ActionSeconds("lieDown"),scale);
                     BlendEntry(.47);
-                    if(elapsed>=ActionSeconds("lieDown")) Enter(Activity.Sleep);
+                    if(musicActiveTime>=1.2) Enter(Activity.Sit);
+                    else if(elapsed>=ActionSeconds("lieDown")) Enter(Activity.Sleep);
                     break;
                 case Activity.Sleep:
                     DailyPose(sleepClip,elapsed/ActionSeconds(sleepClip),scale);

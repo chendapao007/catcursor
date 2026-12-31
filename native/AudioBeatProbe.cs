@@ -25,8 +25,15 @@ namespace CatCursorLite
         [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
         interface IMMDeviceEnumerator
         {
-            [PreserveSig] int EnumAudioEndpoints(int dataFlow, int dwStateMask, out IntPtr ppDevices);
+            [PreserveSig] int EnumAudioEndpoints(int dataFlow, int dwStateMask, out IMMDeviceCollection ppDevices);
             [PreserveSig] int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppEndpoint);
+        }
+
+        [ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IMMDeviceCollection
+        {
+            [PreserveSig] int GetCount(out uint pcDevices);
+            [PreserveSig] int Item(uint nDevice, out IMMDevice ppDevice);
         }
 
         [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -34,6 +41,8 @@ namespace CatCursorLite
         {
             [PreserveSig] int Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams,
                 [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
+            [PreserveSig] int OpenPropertyStore(int stgmAccess, out IntPtr ppProps);
+            [PreserveSig] int GetId([MarshalAs(UnmanagedType.LPWStr)] out string ppstrId);
         }
 
         [ComImport, Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -224,7 +233,7 @@ namespace CatCursorLite
             }
             return sampleRate >= 8000 && sampleRate <= 384000 && channels >= 1 && channels <= 16 &&
                    blockAlign >= channels * (bitsPerSample / 8) &&
-                   ((isFloat && bitsPerSample == 32) || (!isFloat && bitsPerSample == 16));
+                   ((isFloat && bitsPerSample == 32) || (!isFloat && (bitsPerSample == 16 || bitsPerSample == 24 || bitsPerSample == 32)));
         }
 
         void EnsureBandCache(int sampleRate)
@@ -249,11 +258,13 @@ namespace CatCursorLite
         }
 
         unsafe void ReadPacketMono(IntPtr pData, uint framesRead, int channels, int blockAlign,
-            bool isFloat, bool silent, ref float framePeak)
+            int bitsPerSample, bool isFloat, bool silent, ref float framePeak)
         {
             int step = Math.Max(1, blockAlign);
             float invCh = 1f / channels;
             const float inv16 = 1f / 32768f;
+            const float inv24 = 1f / 8388608f;
+            const float inv32 = 1f / 2147483648f;
             if (silent) {
                 for (uint f = 0; f < framesRead; f++) {
                     ring[ringPos] = 0f;
@@ -268,9 +279,19 @@ namespace CatCursorLite
                 if (isFloat) {
                     float* fp = (float*)row;
                     for (int ch = 0; ch < channels; ch++) mono += fp[ch];
-                } else {
+                } else if (bitsPerSample == 16) {
                     short* sp = (short*)row;
                     for (int ch = 0; ch < channels; ch++) mono += sp[ch] * inv16;
+                } else if (bitsPerSample == 24) {
+                    for (int ch = 0; ch < channels; ch++) {
+                        byte* p = row + ch * 3;
+                        int s24 = (p[0] | (p[1] << 8) | (p[2] << 16));
+                        if ((s24 & 0x800000) != 0) s24 |= unchecked((int)0xFF000000);
+                        mono += s24 * inv24;
+                    }
+                } else {
+                    int* ip = (int*)row;
+                    for (int ch = 0; ch < channels; ch++) mono += ip[ch] * inv32;
                 }
                 mono *= invCh;
                 if (float.IsNaN(mono) || float.IsInfinity(mono)) mono = 0f;
@@ -325,7 +346,8 @@ namespace CatCursorLite
                 if (m > bassMax) bassMax = m;
             }
             double bassRms = Math.Sqrt(bassSumSq / Math.Max(1, bassBinHi - bassBinLo + 1));
-            bassEnergy = Clamp01((float)Math.Pow(Math.Max(bassRms * 2.3, bassMax * 1.35), 0.72));
+            double rawBass = Math.Max(bassRms * 1.95, bassMax * 1.15);
+            bassEnergy = Clamp01((float)(rawBass / (rawBass + 0.34)));
 
             // 16 cached log-spaced frequency bands from 42 Hz to min(12 kHz, Nyquist*0.92)
             for (int b = 0; b < BandCount; b++) {
@@ -343,10 +365,162 @@ namespace CatCursorLite
             }
         }
 
+        static string TryGetDeviceId(IMMDevice dev)
+        {
+            if (dev == null) return null;
+            try {
+                string id;
+                return dev.GetId(out id) == 0 ? id : null;
+            } catch {
+                return null;
+            }
+        }
+
+        static float ProbeDevicePeak(IMMDevice dev)
+        {
+            if (dev == null) return 0f;
+            object raw = null;
+            IAudioMeterInformation m = null;
+            try {
+                Guid iid = IidAudioMeterInformation;
+                if (dev.Activate(ref iid, 23, IntPtr.Zero, out raw) != 0 || raw == null) return 0f;
+                m = raw as IAudioMeterInformation;
+                if (m == null) return 0f;
+                float peak = 0f;
+                return m.GetPeakValue(out peak) == 0 ? Clamp01(peak) : 0f;
+            } catch {
+                return 0f;
+            } finally {
+                if (m != null) SafeRelease(ref m);
+                else if (raw != null) SafeReleaseObj(ref raw);
+            }
+        }
+
+        static bool TryPickBestRenderDevice(IMMDeviceEnumerator enumerator, out IMMDevice best, out string bestId)
+        {
+            best = null;
+            bestId = null;
+            if (enumerator == null) return false;
+
+            IMMDevice defDev = null;
+            float defPeak = 0f;
+            try {
+                if (enumerator.GetDefaultAudioEndpoint(0, 1, out defDev) != 0 || defDev == null) {
+                    SafeRelease(ref defDev);
+                    if (enumerator.GetDefaultAudioEndpoint(0, 0, out defDev) != 0 || defDev == null) {
+                        SafeRelease(ref defDev);
+                        defDev = null;
+                    }
+                }
+                if (defDev != null) {
+                    defPeak = ProbeDevicePeak(defDev);
+                    if (defPeak > 0.008f) {
+                        best = defDev;
+                        bestId = TryGetDeviceId(defDev);
+                        defDev = null;
+                        return true;
+                    }
+                }
+
+                IMMDeviceCollection col = null;
+                IMMDevice altBest = null;
+                string altBestId = null;
+                float altBestPeak = defPeak;
+                try {
+                    if (enumerator.EnumAudioEndpoints(0, 1, out col) == 0 && col != null) {
+                        uint count = 0;
+                        if (col.GetCount(out count) == 0) {
+                            uint limit = Math.Min(count, 16u);
+                            for (uint i = 0; i < limit; i++) {
+                                IMMDevice cand = null;
+                                try {
+                                    if (col.Item(i, out cand) != 0 || cand == null) continue;
+                                    float cp = ProbeDevicePeak(cand);
+                                    if (cp > 0.008f && cp > altBestPeak) {
+                                        SafeRelease(ref altBest);
+                                        altBest = cand;
+                                        altBestId = TryGetDeviceId(cand);
+                                        altBestPeak = cp;
+                                        cand = null;
+                                    }
+                                } finally {
+                                    SafeRelease(ref cand);
+                                }
+                            }
+                        }
+                    }
+                } finally {
+                    SafeRelease(ref col);
+                }
+
+                if (altBest != null) {
+                    SafeRelease(ref defDev);
+                    best = altBest;
+                    bestId = altBestId;
+                    return true;
+                }
+                if (defDev != null) {
+                    best = defDev;
+                    bestId = TryGetDeviceId(defDev);
+                    defDev = null;
+                    return true;
+                }
+                return false;
+            } catch {
+                SafeRelease(ref defDev);
+                SafeRelease(ref best);
+                bestId = null;
+                return false;
+            }
+        }
+
+        static bool ShouldRebindDuringSilence(IMMDeviceEnumerator enumerator, string boundId)
+        {
+            if (enumerator == null) return false;
+            IMMDevice defDev = null;
+            try {
+                if (enumerator.GetDefaultAudioEndpoint(0, 1, out defDev) == 0 && defDev != null) {
+                    string defId = TryGetDeviceId(defDev);
+                    if (!string.IsNullOrEmpty(defId) && !string.Equals(defId, boundId, StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            } catch {
+            } finally {
+                SafeRelease(ref defDev);
+            }
+
+            IMMDeviceCollection col = null;
+            try {
+                if (enumerator.EnumAudioEndpoints(0, 1, out col) == 0 && col != null) {
+                    uint count = 0;
+                    if (col.GetCount(out count) == 0) {
+                        uint limit = Math.Min(count, 16u);
+                        for (uint i = 0; i < limit; i++) {
+                            IMMDevice cand = null;
+                            try {
+                                if (col.Item(i, out cand) != 0 || cand == null) continue;
+                                string cid = TryGetDeviceId(cand);
+                                if (!string.IsNullOrEmpty(cid) && string.Equals(cid, boundId, StringComparison.OrdinalIgnoreCase))
+                                    continue;
+                                if (ProbeDevicePeak(cand) > 0.008f) return true;
+                            } finally {
+                                SafeRelease(ref cand);
+                            }
+                        }
+                    }
+                }
+            } catch {
+            } finally {
+                SafeRelease(ref col);
+            }
+            return false;
+        }
+
         static bool TryAcquireLoopback(ref IMMDeviceEnumerator enumerator, ref IMMDevice device,
-            ref IAudioClient client, ref IAudioCaptureClient capture,
+            ref IAudioClient client, ref IAudioCaptureClient capture, out string boundId,
             out int sampleRate, out int channels, out int blockAlign, out int bitsPerSample, out bool isFloat)
         {
+            boundId = null;
             sampleRate = channels = blockAlign = bitsPerSample = 0;
             isFloat = false;
             SafeRelease(ref capture);
@@ -360,50 +534,59 @@ namespace CatCursorLite
                     enumerator = Activator.CreateInstance(t) as IMMDeviceEnumerator;
                     if (enumerator == null) return false;
                 }
-                if (enumerator.GetDefaultAudioEndpoint(0, 1, out device) != 0 || device == null) {
+                if (!TryPickBestRenderDevice(enumerator, out device, out boundId) || device == null) {
                     SafeRelease(ref device);
+                    boundId = null;
                     return false;
                 }
                 Guid iidClient = IidAudioClient;
                 object rawClient;
                 if (device.Activate(ref iidClient, 23, IntPtr.Zero, out rawClient) != 0 || rawClient == null) {
                     SafeRelease(ref device);
+                    boundId = null;
                     return false;
                 }
                 client = rawClient as IAudioClient;
                 if (client == null) {
                     SafeReleaseObj(ref rawClient);
                     SafeRelease(ref device);
+                    boundId = null;
                     return false;
                 }
                 if (client.GetMixFormat(out pFmt) != 0 || pFmt == IntPtr.Zero) {
                     SafeRelease(ref client); SafeRelease(ref device);
+                    boundId = null;
                     return false;
                 }
                 if (!ParseFormat(pFmt, out sampleRate, out channels, out blockAlign, out bitsPerSample, out isFloat)) {
                     SafeRelease(ref client); SafeRelease(ref device);
+                    boundId = null;
                     return false;
                 }
                 // 80ms shared loopback buffer (800,000 * 100ns)
                 int hr = client.Initialize(0, AudclntStreamFlagsLoopback, 800000L, 0, pFmt, IntPtr.Zero);
                 if (hr < 0) {
                     SafeRelease(ref client); SafeRelease(ref device);
+                    boundId = null;
                     return false;
                 }
                 Guid iidCap = IidAudioCaptureClient;
                 object rawCap;
                 if (client.GetService(ref iidCap, out rawCap) != 0 || rawCap == null) {
                     SafeRelease(ref client); SafeRelease(ref device);
+                    boundId = null;
                     return false;
                 }
                 capture = rawCap as IAudioCaptureClient;
                 if (capture == null) {
                     SafeReleaseObj(ref rawCap);
                     SafeRelease(ref client); SafeRelease(ref device);
+                    boundId = null;
                     return false;
                 }
                 if (client.Start() < 0) {
                     SafeRelease(ref capture); SafeRelease(ref client); SafeRelease(ref device);
+                    boundId = null;
                     return false;
                 }
                 return true;
@@ -412,14 +595,17 @@ namespace CatCursorLite
                 SafeRelease(ref client);
                 SafeRelease(ref device);
                 SafeRelease(ref enumerator);
+                boundId = null;
                 return false;
             } finally {
                 if (pFmt != IntPtr.Zero) Marshal.FreeCoTaskMem(pFmt);
             }
         }
 
-        static bool TryAcquireMeter(ref IMMDeviceEnumerator enumerator, ref IMMDevice device, ref IAudioMeterInformation meter)
+        static bool TryAcquireMeter(ref IMMDeviceEnumerator enumerator, ref IMMDevice device,
+            ref IAudioMeterInformation meter, out string boundId)
         {
+            boundId = null;
             SafeRelease(ref meter);
             SafeRelease(ref device);
             try {
@@ -429,20 +615,23 @@ namespace CatCursorLite
                     enumerator = Activator.CreateInstance(t) as IMMDeviceEnumerator;
                     if (enumerator == null) return false;
                 }
-                if (enumerator.GetDefaultAudioEndpoint(0, 1, out device) != 0 || device == null) {
+                if (!TryPickBestRenderDevice(enumerator, out device, out boundId) || device == null) {
                     SafeRelease(ref device);
+                    boundId = null;
                     return false;
                 }
                 Guid iid = IidAudioMeterInformation;
                 object raw;
                 if (device.Activate(ref iid, 23, IntPtr.Zero, out raw) != 0 || raw == null) {
                     SafeRelease(ref device);
+                    boundId = null;
                     return false;
                 }
                 meter = raw as IAudioMeterInformation;
                 if (meter == null) {
                     SafeReleaseObj(ref raw);
                     SafeRelease(ref device);
+                    boundId = null;
                     return false;
                 }
                 return true;
@@ -450,6 +639,7 @@ namespace CatCursorLite
                 SafeRelease(ref meter);
                 SafeRelease(ref device);
                 SafeRelease(ref enumerator);
+                boundId = null;
                 return false;
             }
         }
@@ -463,7 +653,9 @@ namespace CatCursorLite
             IAudioMeterInformation meter = null;
             int sampleRate = 48000, channels = 2, blockAlign = 8, bitsPerSample = 32;
             bool isFloat = true;
-            double lastSilenceRefresh = -10, silentSince = 0, nextRetry = 0;
+            bool ringCleared = true;
+            string boundId = null;
+            double lastSilenceRefresh = -10, silentSince = 0, nextRetry = 0, lastPacketTime = 0, lastSwitchCheck = 0;
 
             try {
                 while (!disposed) {
@@ -474,6 +666,8 @@ namespace CatCursorLite
                         SafeRelease(ref client);
                         SafeRelease(ref meter);
                         SafeRelease(ref device);
+                        boundId = null;
+                        lastPacketTime = 0;
                         if (disposed) break;
                         wake.WaitOne(400);
                         continue;
@@ -487,9 +681,9 @@ namespace CatCursorLite
                             wake.WaitOne(250);
                             continue;
                         }
-                        if (!TryAcquireLoopback(ref enumerator, ref device, ref client, ref capture,
+                        if (!TryAcquireLoopback(ref enumerator, ref device, ref client, ref capture, out boundId,
                             out sampleRate, out channels, out blockAlign, out bitsPerSample, out isFloat)) {
-                            if (!TryAcquireMeter(ref enumerator, ref device, ref meter)) {
+                            if (!TryAcquireMeter(ref enumerator, ref device, ref meter, out boundId)) {
                                 ClearSnapshot();
                                 nextRetry = now + 3.0;
                                 if (disposed) break;
@@ -500,7 +694,9 @@ namespace CatCursorLite
                         for (int i = 0; i < ring.Length; i++) ring[i] = 0f;
                         for (int i = 0; i < BandCount; i++) smoothBands[i] = 0f;
                         ringPos = 0;
-                        lastSilenceRefresh = silentSince = now;
+                        ringCleared = true;
+                        lastPacketTime = 0;
+                        lastSilenceRefresh = silentSince = lastSwitchCheck = now;
                     }
 
                     if (capture != null) {
@@ -520,7 +716,7 @@ namespace CatCursorLite
                                 try {
                                     gotPacket = true;
                                     bool silent = (flags & AudclntBufferFlagsSilent) != 0 || pData == IntPtr.Zero;
-                                    ReadPacketMono(pData, framesRead, channels, blockAlign, isFloat, silent, ref framePeak);
+                                    ReadPacketMono(pData, framesRead, channels, blockAlign, bitsPerSample, isFloat, silent, ref framePeak);
                                 } finally {
                                     capture.ReleaseBuffer(framesRead);
                                 }
@@ -536,6 +732,8 @@ namespace CatCursorLite
                             SafeRelease(ref capture);
                             SafeRelease(ref client);
                             SafeRelease(ref device);
+                            boundId = null;
+                            lastPacketTime = 0;
                             ClearSnapshot();
                             nextRetry = now + 1.2;
                             if (disposed) break;
@@ -544,6 +742,8 @@ namespace CatCursorLite
                         }
 
                         if (gotPacket) {
+                            lastPacketTime = now;
+                            ringCleared = false;
                             float bass;
                             ComputeSpectrum(sampleRate, out bass);
                             float pClamped = Clamp01(framePeak);
@@ -553,7 +753,39 @@ namespace CatCursorLite
                                 latestHasSpectrum = true;
                                 for (int i = 0; i < BandCount; i++) latestBands[i] = smoothBands[i];
                             }
-                            if (pClamped > .004f) lastSilenceRefresh = silentSince = now;
+                            if (pClamped > .003f) lastSilenceRefresh = silentSince = now;
+                        } else if (lastPacketTime > 0 && now - lastPacketTime >= 0.14) {
+                            // Loopback stops delivering packets once all render streams pause; decay stale values to 0.
+                            if (!ringCleared) {
+                                for (int i = 0; i < ring.Length; i++) ring[i] = 0f;
+                                ringPos = 0;
+                                ringCleared = true;
+                            }
+                            for (int i = 0; i < BandCount; i++) {
+                                smoothBands[i] *= 0.5f;
+                                if (smoothBands[i] < 0.002f) smoothBands[i] = 0f;
+                            }
+                            lock (snapGate) {
+                                latestPeak = 0f;
+                                latestBass = 0f;
+                                latestHasSpectrum = true;
+                                for (int i = 0; i < BandCount; i++) latestBands[i] = smoothBands[i];
+                            }
+                        }
+
+                        // Quickly switch when default device changes or another active output starts playing.
+                        if (now - silentSince >= 1.5 && now - lastSwitchCheck >= 1.5) {
+                            lastSwitchCheck = now;
+                            if (ShouldRebindDuringSilence(enumerator, boundId)) {
+                                try { if (client != null) client.Stop(); } catch { }
+                                SafeRelease(ref capture);
+                                SafeRelease(ref client);
+                                SafeRelease(ref device);
+                                boundId = null;
+                                lastPacketTime = 0;
+                                lastSilenceRefresh = now;
+                                continue;
+                            }
                         }
 
                         // Periodically re-bind default endpoint during long silence (hot-plug fails immediately via hr < 0).
@@ -562,6 +794,8 @@ namespace CatCursorLite
                             SafeRelease(ref capture);
                             SafeRelease(ref client);
                             SafeRelease(ref device);
+                            boundId = null;
+                            lastPacketTime = 0;
                             lastSilenceRefresh = now;
                         }
 
@@ -575,6 +809,7 @@ namespace CatCursorLite
                             ClearSnapshot();
                             SafeRelease(ref meter);
                             SafeRelease(ref device);
+                            boundId = null;
                             nextRetry = now + 1.5;
                             if (disposed) break;
                             wake.WaitOne(200);
@@ -587,9 +822,22 @@ namespace CatCursorLite
                             latestHasSpectrum = false;
                             for (int i = 0; i < BandCount; i++) latestBands[i] = pc;
                         }
+                        if (pc > .003f) {
+                            silentSince = lastSilenceRefresh = now;
+                        } else if (now - silentSince >= 1.5 && now - lastSwitchCheck >= 1.5) {
+                            lastSwitchCheck = now;
+                            if (ShouldRebindDuringSilence(enumerator, boundId)) {
+                                SafeRelease(ref meter);
+                                SafeRelease(ref device);
+                                boundId = null;
+                                lastSilenceRefresh = now;
+                                continue;
+                            }
+                        }
                         if (pc < .002f && now - lastSilenceRefresh >= 5.0) {
                             SafeRelease(ref meter);
                             SafeRelease(ref device);
+                            boundId = null;
                             lastSilenceRefresh = now;
                         }
                         if (disposed) break;
@@ -624,10 +872,11 @@ namespace CatCursorLite
     // Pure, unit-testable musical beat & PLL groove detector + vibing pet presentation motion.
     sealed partial class Motion
     {
-        float musicInputPeak, musicBassInput;
+        float musicInputPeak, musicBassInput, musicSpecFluxInput;
         bool musicHasSpectrum;
         readonly float[] musicBands = new float[16];
-        double musicFast, musicSlow, musicBassFast, musicBassSlow, musicActiveTime, musicQuietTime;
+        readonly float[] musicPrevBands = new float[16];
+        double musicFast, musicSlow, musicBassFast, musicBassSlow, musicFluxFast, musicFluxSlow, musicActiveTime, musicQuietTime, musicRawQuiet;
         double musicEnergy, musicBeatPulse, musicHaloPulse, musicPhase, musicBeatPeriod = .52, musicSinceBeat = 1.0;
         double musicNotePhase, musicStage, musicTapBlend, musicRhythmConf;
         readonly float[] musicRippleAge = { -1f, -1f, -1f, -1f };
@@ -653,6 +902,7 @@ namespace CatCursorLite
             else if (peak > 1f) peak = 1f;
             musicInputPeak = peak;
             musicBassInput = peak;
+            musicSpecFluxInput = 0f;
             musicHasSpectrum = false;
         }
 
@@ -666,20 +916,32 @@ namespace CatCursorLite
             musicBassInput = bass;
             musicHasSpectrum = bands16 != null && bands16.Length >= 16;
             if (musicHasSpectrum) {
+                float fluxSum = 0f;
+                for (int i = 0; i < 12; i++) {
+                    float v = bands16[i];
+                    if (float.IsNaN(v) || float.IsInfinity(v) || v < 0f) v = 0f;
+                    else if (v > 1f) v = 1f;
+                    float diff = v - musicPrevBands[i];
+                    if (diff > 0f) fluxSum += diff * (i < 6 ? 1.25f : 0.90f);
+                    musicPrevBands[i] = v;
+                }
+                musicSpecFluxInput = Math.Min(1f, fluxSum * 0.42f);
                 for (int i = 0; i < 16; i++) {
                     float v = bands16[i];
                     if (float.IsNaN(v) || float.IsInfinity(v) || v < 0f) v = 0f;
                     else if (v > 1f) v = 1f;
                     musicBands[i] += (v - musicBands[i]) * (v > musicBands[i] ? .62f : .26f);
                 }
+            } else {
+                musicSpecFluxInput = 0f;
             }
         }
 
         void ClearMusicRhythm()
         {
-            musicInputPeak = musicBassInput = 0f;
+            musicInputPeak = musicBassInput = musicSpecFluxInput = 0f;
             musicHasSpectrum = false;
-            musicFast = musicSlow = musicBassFast = musicBassSlow = musicActiveTime = musicQuietTime = 0;
+            musicFast = musicSlow = musicBassFast = musicBassSlow = musicFluxFast = musicFluxSlow = musicActiveTime = musicQuietTime = musicRawQuiet = 0;
             musicEnergy = musicBeatPulse = musicHaloPulse = musicPhase = musicNotePhase = 0;
             musicStage = musicTapBlend = musicRhythmConf = 0;
             musicBeatPeriod = .52;
@@ -687,7 +949,7 @@ namespace CatCursorLite
             musicBeatCount = 0;
             musicRippleCursor = 0;
             for (int i = 0; i < musicRippleAge.Length; i++) { musicRippleAge[i] = -1f; musicRippleColor[i] = 0; }
-            for (int i = 0; i < musicBands.Length; i++) musicBands[i] = 0f;
+            for (int i = 0; i < musicBands.Length; i++) { musicBands[i] = 0f; musicPrevBands[i] = 0f; }
         }
 
         void UpdateMusicRhythm(double dt)
@@ -707,9 +969,18 @@ namespace CatCursorLite
             double bSlowTau = bassSrc < .012 ? .16 : .35;
             musicBassFast += (bassSrc - musicBassFast) * (1 - Math.Exp(-subDt / bFastTau));
             musicBassSlow += (bassSrc - musicBassSlow) * (1 - Math.Exp(-subDt / bSlowTau));
-            double bassFlux = Math.Max(0, musicBassFast - musicBassSlow * (musicHasSpectrum ? 1.12 : 1.06));
 
-            bool audible = musicSlow > .024 || musicFast > .040 || (musicHasSpectrum && musicBassFast > .045);
+            // Multi-band spectral flux envelope for vocals, piano, guitar, and midrange-driven tracks
+            double fFastTau = musicSpecFluxInput > musicFluxFast ? .018 : .085;
+            musicFluxFast += (musicSpecFluxInput - musicFluxFast) * (1 - Math.Exp(-subDt / fFastTau));
+            musicFluxSlow += (musicSpecFluxInput - musicFluxSlow) * (1 - Math.Exp(-subDt / .36));
+            double specFlux = musicHasSpectrum ? Math.Max(0, musicFluxFast - musicFluxSlow * 1.15) : 0;
+
+            double loudNow = musicHasSpectrum ? Math.Max(peak, Math.Max(bassSrc, musicSpecFluxInput)) : peak;
+            if (loudNow > .010) musicRawQuiet = 0;
+            else musicRawQuiet += subDt;
+            bool audible = musicRawQuiet < .10 &&
+                (musicSlow > .010 || musicFast > .018 || (musicHasSpectrum && (musicBassFast > .022 || musicFluxFast > .022)));
             if (audible) {
                 musicActiveTime = Math.Min(4.0, musicActiveTime + subDt);
                 musicQuietTime = 0;
@@ -721,14 +992,14 @@ namespace CatCursorLite
             // Require sustained audio (>= 0.55s) so short OS notification dings or clicks never trigger dancing.
             // Allow Activity.Turn so transitioning into Sit at ~1.35s never flashes the lights off and back on.
             // Strictly block FullscreenQuiet so watching movies/PPT never spawns disco lights in the corner.
+            // Allow hovering Play/Pause buttons or resting over a slider (only block while actively dragging a slider).
             bool eligible = !fullscreenQuiet && !Stunned && !Pulling && !iconDrag && iconTumble <= 0 &&
-                rolling <= 0 && dodging <= 0 && !striking && !petActive && !Sleeping &&
-                activeControl != ControlKind.Button && activeControl != ControlKind.Slider &&
+                rolling <= 0 && dodging <= 0 && !striking && !petActive && !Sleeping && !sliderDragging &&
                 (!Living || activity == Activity.Turn || activity == Activity.Sit || activity == Activity.Watch);
 
             double moveDamp = 1.0 - Smooth((moveWeight - .18) / .45);
             double sustained = Smooth((musicActiveTime - .55) / .45);
-            double loudScale = Smooth((Math.Max(musicSlow, musicFast * .7) - .022) / .18);
+            double loudScale = Smooth((Math.Max(musicSlow, musicFast * .75) - .010) / .14);
             double targetEnergy = (eligible && musicQuietTime < .25)
                 ? sustained * (.35 + .65 * loudScale) * moveDamp
                 : 0;
@@ -737,11 +1008,18 @@ namespace CatCursorLite
             if (musicEnergy < .004 && targetEnergy == 0) musicEnergy = 0;
 
             musicSinceBeat += subDt;
-            double onsetThresh = musicHasSpectrum
-                ? Math.Max(.028, musicBassSlow * .14)
-                : Math.Max(.032, musicBassSlow * .09);
-            if (audible && bassFlux > onsetThresh && musicSinceBeat >= .24) {
-                bool validInterval = musicSinceBeat >= .26 && musicSinceBeat <= 1.05;
+            double sat = Smooth((musicBassSlow - .55) / .35);
+            double bassMult = musicHasSpectrum ? (1.12 - .07 * sat) : 1.06;
+            double bassFlux = Math.Max(0, musicBassFast - musicBassSlow * bassMult);
+            double bassThresh = musicHasSpectrum
+                ? Math.Max(.022, musicBassSlow * .11 * (1.0 - .48 * sat))
+                : Math.Max(.032, musicBassSlow * .09 * (1.0 - .35 * sat));
+            double specThresh = Math.Max(.024, musicFluxSlow * .16);
+            bool beatHit = bassFlux > bassThresh || (musicHasSpectrum && specFlux > specThresh);
+            double hitStrength = Math.Max(bassFlux, specFlux * 1.15);
+
+            if (audible && beatHit && musicSinceBeat >= .24) {
+                bool validInterval = musicSinceBeat >= .26 && musicSinceBeat <= 1.25;
                 bool steadyTempo = validInterval && musicBeatCount >= 1 &&
                     Math.Abs(musicSinceBeat - musicBeatPeriod) <= musicBeatPeriod * .38;
                 if (validInterval) {
@@ -750,9 +1028,9 @@ namespace CatCursorLite
                 }
                 musicSinceBeat = 0;
                 // Only award rhythm confidence after the initial step-on transient settles (never on flat audio start!).
-                if (musicActiveTime >= .30)
-                    musicRhythmConf = Math.Min(1.0, musicRhythmConf + (steadyTempo ? .48 : .18));
-                musicBeatPulse = Math.Min(1.0, .72 + bassFlux * 2.5);
+                if (musicActiveTime >= .28)
+                    musicRhythmConf = Math.Min(1.0, musicRhythmConf + (steadyTempo ? .48 : .26));
+                musicBeatPulse = Math.Min(1.0, .72 + hitStrength * 2.5);
                 if (musicEnergy > .15) {
                     musicBeatCount++;
                     // PLL phase-lock: snap alternating groove peak cleanly onto every real detected kick!
@@ -767,12 +1045,12 @@ namespace CatCursorLite
             } else {
                 musicBeatPulse *= Math.Exp(-subDt / .095);
                 if (musicBeatPulse < .003) musicBeatPulse = 0;
-                if (musicSinceBeat > .95 || !audible)
-                    musicRhythmConf = Math.Max(0.0, musicRhythmConf - subDt * .62);
+                if (musicSinceBeat > 1.45 || !audible)
+                    musicRhythmConf = Math.Max(0.0, musicRhythmConf - subDt * .28);
             }
 
-            // Direct bass-driven halo response (instant tight visual punch on kick transients)
-            musicHaloPulse = Math.Min(1.0, Math.Max(musicBeatPulse, bassFlux * 2.2));
+            // Direct bass/flux-driven halo response (instant tight visual punch on kick or vocal transients)
+            musicHaloPulse = Math.Min(1.0, Math.Max(musicBeatPulse, hitStrength * 2.2));
 
             bool idleForStage = Resting || activity == Activity.Turn || activity == Activity.Sit ||
                 activity == Activity.Watch || winPerchStage == WindowPerchStage.Perched;

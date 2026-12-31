@@ -48,6 +48,7 @@ namespace CatCursorLite
         readonly TrayMenuRenderer menuRenderer=new TrayMenuRenderer();
         readonly BreedIconBank breedIcons=new BreedIconBank();
         readonly float[] audioBandsBuf=new float[16];
+        readonly float[] bongoPrevBands=new float[16];
         Font menuFont,menuBoldFont;
         ControlProbe controlProbe;
         AudioBeatProbe audioProbe;
@@ -1415,19 +1416,32 @@ namespace CatCursorLite
                     if(audioProbe!=null) audioProbe.Enabled=musicEnabled && !paused && !locked;
                     float bPeak=0f,bBass=0f;
                     if(musicEnabled && audioProbe!=null && !paused && !locked) {
-                        audioProbe.TryReadFrame(out bPeak,out bBass,audioBandsBuf);
-                        bongoBassEma+=(bBass-bongoBassEma)*(1f-(float)Math.Exp(-dt/0.14));
-                        if(bPeak>0.025f) bongoMusicSoundTime=Math.Min(4.0,bongoMusicSoundTime+dt);
+                        bool hasSpec=audioProbe.TryReadFrame(out bPeak,out bBass,audioBandsBuf);
+                        float bSpecFlux=0f;
+                        if(hasSpec) {
+                            for(int bi=0;bi<12;bi++) {
+                                float d=audioBandsBuf[bi]-bongoPrevBands[bi];
+                                if(d>0f) bSpecFlux+=d;
+                                bongoPrevBands[bi]=audioBandsBuf[bi];
+                            }
+                        }
+                        float bSrc=hasSpec?bBass:bPeak;
+                        bongoBassEma+=(bSrc-bongoBassEma)*(1f-(float)Math.Exp(-dt/0.16));
+                        if(bPeak>0.010f || bSrc>0.018f) bongoMusicSoundTime=Math.Min(4.0,bongoMusicSoundTime+dt);
                         else bongoMusicSoundTime=Math.Max(0.0,bongoMusicSoundTime-dt*1.5);
-                        if(bBass>Math.Max(0.055f,bongoBassEma*1.32f) && now-bongoLastBeat>0.28) {
-                            bongoMusicBeat=1f;
+                        float satScale=1.24f-0.16f*Math.Min(1f,bongoBassEma);
+                        bool bBeat=(bSrc>Math.Max(0.030f,bongoBassEma*satScale) || (hasSpec && bSpecFlux>0.24f)) && now-bongoLastBeat>0.26;
+                        bool bSteady=bongoMusicSoundTime>0.55 && (bPeak>0.016f || bSrc>0.022f) && now-bongoLastBeat>0.56;
+                        if(bBeat || bSteady) {
+                            bongoMusicBeat=bBeat?1f:0.72f;
                             bongoLastBeat=now;
                         }
                     } else {
                         bongoMusicSoundTime=0.0;
+                        for(int bi=0;bi<16;bi++) bongoPrevBands[bi]=0f;
                     }
                     bongoMusicBeat=Math.Max(0f,bongoMusicBeat-(float)dt*3.6f);
-                    bool bMusicOn=bongoMusicSoundTime>0.8;
+                    bool bMusicOn=bongoMusicSoundTime>0.55;
                     if(bongoMotion.BreedKey!=motion.BreedKey) bongoMotion.SetBreed(motion.BreedKey);
                     bongo.OnMouseMove(cursor,area,bongoMirror);
                     bongo.Step(now,dt,bMusicOn,bongoMusicBeat);

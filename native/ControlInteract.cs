@@ -529,9 +529,9 @@ namespace CatCursorLite
             }
             pendingKeyActivity = false;
 
-            // Playful pre-pounce rump wiggle after dwelling on a Button.
+            // Playful pre-pounce rump wiggle after dwelling on a Button (yields during music).
             double targetWiggle = (activeControl == ControlKind.Button && controlBlend > .65 &&
-                controlHoldTime > .32 && speed < 22) ? 1.0 : 0.0;
+                controlHoldTime > .32 && speed < 22 && musicEnergy < .25) ? 1.0 : 0.0;
             buttonWiggle += (targetWiggle - buttonWiggle) * (1 - Math.Exp(-dt / .14));
             if (buttonWiggle < .005 && targetWiggle == 0) buttonWiggle = 0;
         }
@@ -730,13 +730,15 @@ namespace CatCursorLite
                 }
             } else if (activeControl == ControlKind.Button) {
                 // Playful feline hunter crouch: chest down, haunches subtly raised, cute pre-pounce rump wiggle!
-                float dyPelvis = 1.4f * w;
-                float dyChest = -3.3f * w;
+                float bw = w * (float)(1.0 - Smooth(musicEnergy));
+                if (bw <= .005f) return;
+                float dyPelvis = 1.4f * bw;
+                float dyChest = -3.3f * bw;
                 displayed[0].Y += dyPelvis;
-                displayed[1].Y += -.8f * w;
+                displayed[1].Y += -.8f * bw;
                 displayed[2].Y += dyChest;
-                displayed[3].Y += -2.7f * w;
-                displayed[4].Y += -2.1f * w;
+                displayed[3].Y += -2.7f * bw;
+                displayed[4].Y += -2.1f * bw;
                 for (int n = 0; n < 4; n++) {
                     int k = 8 + n * 5;
                     float dy = n < 2 ? dyChest : dyPelvis;
@@ -747,7 +749,7 @@ namespace CatCursorLite
 
                 if (buttonWiggle > .01) {
                     Joint rightAxis = new Joint((float)Math.Cos(yaw), 0f, -(float)Math.Sin(yaw));
-                    float wig = (float)(Math.Sin(clock * 11.5) * 1.55 * buttonWiggle) * w;
+                    float wig = (float)(Math.Sin(clock * 11.5) * 1.55 * buttonWiggle) * bw;
                     Joint sh = rightAxis * wig;
                     displayed[0] += sh;
                     displayed[1] += sh * .50f;
@@ -757,8 +759,8 @@ namespace CatCursorLite
                     for (int k = TailBase; k <= TailTip; k++) displayed[k] += sh;
                 }
                 // Crisp hunter ears perked forward
-                displayed[EarStart].X -= .20f * w;
-                displayed[EarStart + 1].X -= .20f * w;
+                displayed[EarStart].X -= .20f * bw;
+                displayed[EarStart + 1].X -= .20f * bw;
             } else if (activeControl == ControlKind.Link) {
                 // Curious upward peek ("what's behind this link?") + asymmetric playful ears
                 float dyChest = .7f * w;
@@ -772,18 +774,20 @@ namespace CatCursorLite
                 displayed[EarStart + (1 - perkSide)].Y += .18f * w;
             } else if (activeControl == ControlKind.Slider) {
                 // Focused rail tracking; dragging turns into an excited laser-chase!
-                float dyChest = (sliderDragging ? -2.4f : -1.8f) * w;
+                float sw = sliderDragging ? w : w * (float)(1.0 - Smooth(musicEnergy));
+                if (sw <= .005f) return;
+                float dyChest = (sliderDragging ? -2.4f : -1.8f) * sw;
                 displayed[1].Y += dyChest * .55f;
                 displayed[2].Y += dyChest;
                 displayed[3].Y += dyChest * .75f;
                 displayed[4].Y += dyChest * .55f;
                 displayed[8].Y += dyChest; displayed[9].Y += dyChest * .45f;
                 displayed[13].Y += dyChest; displayed[14].Y += dyChest * .45f;
-                float perk = (sliderDragging ? .26f : .18f) * w;
+                float perk = (sliderDragging ? .26f : .18f) * sw;
                 displayed[EarStart].X -= perk;
                 displayed[EarStart + 1].X -= perk;
                 if (sliderDragging)
-                    expression.X = Math.Max(expression.X, .30f * w);
+                    expression.X = Math.Max(expression.X, .30f * sw);
             }
         }
     }

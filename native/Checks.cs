@@ -3909,6 +3909,61 @@ namespace CatCursorLite
                   "Real-spectrum SetAudioFrame failed stage/band/Turn check (stage="+MusicStage+", maxB0="+maxBand0+", turnOk="+sawTurnNoDrop+")");
             SetAudioPeak(0f);
 
+            // 4D. Audio-dance regressions: hovered Play button, loud compressed bass, vocal/acoustic midrange, low volume.
+            // (1) Hovered Play Button + 120 BPM music must NOT block dancing or Live Stage!
+            SetBreed("ragdoll"); Reset(); X=800; Y=600; now=0;
+            SetWindowEdge(new WindowEdgeInfo());
+            var playBtnInfo=new ControlHitInfo { Kind=ControlKind.Button, Bounds=new Rectangle(760,660,80,36), LargeArea=false, FromUia=true };
+            for(int i=1;i<=180;i++) {
+                int bp=(i-1)%30;
+                SetControlHover(playBtnInfo,false,false);
+                SetAudioPeak(bp<4?.90f:(bp<9?.46f:.22f));
+                Step(new Point(800,678),now+=dt,dt,1,area,false);
+            }
+            Check(MusicEnergy>.55f && MusicStage>.60f,
+                  "Hovered Play Button blocked music dancing (energy="+MusicEnergy+", stage="+MusicStage+")");
+            SetControlHover(new ControlHitInfo(),false,false);
+            SetAudioPeak(0f);
+
+            // (2) Loud/saturated compressed bass track (bass oscillating 0.80..0.96) must still catch beats & open stage!
+            Reset(); X=800; Y=600; now=0;
+            for(int i=1;i<=210;i++) {
+                int bp=(i-1)%30;
+                float bass=bp<5?.96f:.80f;
+                for(int b=0;b<16;b++) testBands[b]=b<3?bass:(bp<5?.86f:.66f);
+                SetAudioFrame(.96f,bass,testBands);
+                Step(new Point(800,690),now+=dt,dt,1,area,false);
+            }
+            Check(MusicBeatCount>=3 && MusicStage>.55f,
+                  "Loud compressed bass failed beat/stage check (beats="+MusicBeatCount+", stage="+MusicStage+")");
+            SetAudioPeak(0f);
+
+            // (3) Vocal/piano/acoustic track (weak sub-bass 0.07, rhythmic mid-bands 4..9) must catch beats & open stage!
+            Reset(); X=800; Y=600; now=0;
+            for(int i=1;i<=210;i++) {
+                int bp=(i-1)%30;
+                float mid=bp<5?.62f:.16f;
+                for(int b=0;b<16;b++) testBands[b]=(b>=4 && b<=9)?mid:(b<4?.07f:.10f);
+                SetAudioFrame(bp<5?.55f:.20f,.07f,testBands);
+                Step(new Point(800,690),now+=dt,dt,1,area,false);
+            }
+            Check(MusicBeatCount>=3 && MusicStage>.55f,
+                  "Vocal/acoustic midrange track failed beat/stage check (beats="+MusicBeatCount+", stage="+MusicStage+")");
+            SetAudioPeak(0f);
+
+            // (4) Low-volume background music (peak 0.014..0.036, bass 0.018..0.048) must trigger MusicListening & energy!
+            Reset(); X=800; Y=600; now=0;
+            for(int i=1;i<=180;i++) {
+                int bp=(i-1)%30;
+                float lb=bp<5?.048f:.018f;
+                for(int b=0;b<16;b++) testBands[b]=b<4?lb:.012f;
+                SetAudioFrame(bp<5?.036f:.014f,lb,testBands);
+                Step(new Point(800,690),now+=dt,dt,1,area,false);
+            }
+            Check(MusicListening && MusicEnergy>.25f,
+                  "Low-volume background music failed to trigger listening (listening="+MusicListening+", energy="+MusicEnergy+")");
+            SetAudioPeak(0f);
+
             // 5. Window Companion 6-Feature Suite & 6-Panel Visual Showcase:
             //    #1 Caption Ride + Brace, #2 Interior Click Peek, #3 Taskbar & EdgePeek,
             //    #4 Cross-Window Hop, #5 Ledge Sidestep + Cozy Nap, #6 Fullscreen Quiet Retreat.
